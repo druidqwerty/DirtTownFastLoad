@@ -1,0 +1,5 @@
+LIBRARY WinPixEventRuntime
+EXPORTS
+    PIXBeginEventOnCommandList
+    PIXEndEventOnCommandList
+    PIXSetMarkerOnCommandList

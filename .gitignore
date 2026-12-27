@@ -1,0 +1,14 @@
+build/
+dist/
+backups/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+fast_load_config.toml
+fast_load_data_stamp.cache
+fast_load_pic_index.toml
+.vs/
+.vscode/
+*.user
+*.suo
