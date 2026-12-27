@@ -1,6 +1,6 @@
 title=Dirt Town: Fast Load (Loading & Mod Preview Accelerator) [Guide • GitHub]
 visibility=public
-description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/ed0b9adad622fa5d68f95d3f7815537a90562fe1/docs/banner.png[/img][/url]
+description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/bc9911cd1192338d7f2a9860a33c5fb4f5f32e2d/docs/banner.png[/img][/url]
 description=Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [url=https://boosty.to/lrgpp]support on Boosty[/url].
 description=
 description=[h1]Dirt Town: Fast Load — Loading & Mod Preview Accelerator (v1.0.0)[/h1]

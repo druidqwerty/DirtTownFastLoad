@@ -1,4 +1,4 @@
-[![Support on Boosty](https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/ed0b9adad622fa5d68f95d3f7815537a90562fe1/docs/banner.png)](https://boosty.to/lrgpp)
+[![Support on Boosty](https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/bc9911cd1192338d7f2a9860a33c5fb4f5f32e2d/docs/banner.png)](https://boosty.to/lrgpp)
 
 Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [support on Boosty](https://boosty.to/lrgpp).
 
