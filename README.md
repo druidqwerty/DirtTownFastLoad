@@ -32,11 +32,16 @@ Free and open source. The code is written by an AI; the direction, the testing a
 - **Skip non-dump GPU ground diagnostics:** skips read-only `ground_probe` (`init`/`start`) and `ground_scan` GPU→CPU readbacks while preserving manual `dump` calls.
 
 ### Installation
-1. Switch **Dirt Town** to the **`staging4`** branch in Steam.
-2. Download `DirtTownFastLoad-v1.0.0-win64.zip` from **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**. *(Per Dirt Town Steam Workshop rules, `.dll` files are hosted on GitHub Releases rather than the Workshop.)*
-3. Copy **`WinPixEventRuntime.dll`** into your Dirt Town game folder right next to **`dirttown.exe`** (e.g. `...\Steam\steamapps\common\Dirt Town\`).
-4. Launch the game. On first run, `fast_load_config.toml` and `dirttown_fast_load.log` are created next to `dirttown.exe`.
-5. **Uninstall:** Delete `WinPixEventRuntime.dll` (and optionally `fast_load_config.toml`, `fast_load_data_stamp.cache`, and `dirttown_fast_load.log`).
+- **Steam Workshop (Guide-Only Page):** [Dirt Town: Fast Load (`3864281015`)](https://steamcommunity.com/sharedfiles/filedetails/?id=3864281015) *(per Dirt Town Steam Workshop rules, `.dll` files are hosted on GitHub Releases rather than the Workshop).*
+- **Option 1 — 1-Click Installer (Recommended):**
+  1. Download the plain-text **[`DirtTownModInstaller.bat`](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** (`v2.2.0+`) and run it.
+  2. Select **`Dirt Town: Fast Load`** — it checks `staging4`, backs up saves, verifies `SHA256SUMS.txt`, and installs/updates `WinPixEventRuntime.dll`.
+- **Option 2 — Manual Installation:**
+  1. Switch **Dirt Town** to the **`staging4`** branch in Steam.
+  2. Download `DirtTownFastLoad-v1.0.0-win64.zip` from **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**.
+  3. Copy **`WinPixEventRuntime.dll`** into your Dirt Town game folder right next to **`dirttown.exe`** (e.g. `...\Steam\steamapps\common\Dirt Town\`).
+  4. Launch the game. On first run, `fast_load_config.toml` and `dirttown_fast_load.log` are created next to `dirttown.exe`.
+- **Uninstall:** Remove via `DirtTownModInstaller.bat` or delete `WinPixEventRuntime.dll` (and optionally `fast_load_config.toml`, `fast_load_data_stamp.cache`, and `dirttown_fast_load.log`).
 
 ### Configuration (`fast_load_config.toml`)
 Auto-created next to `dirttown.exe` on first launch:
@@ -107,11 +112,16 @@ Copyright (c) 2026 druidqwerty. MIT License.
 - **Пропуск диагностических GPU-проб грунта:** отключает `ground_probe` (`init`/`start`) и `ground_scan`, сохраняя явный режим `dump`.
 
 ### Установка
-1. Переключите **Dirt Town** на ветку **`staging4`** в Steam.
-2. Скачайте `DirtTownFastLoad-v1.0.0-win64.zip` из **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**. *(По правилам Мастерской Steam для Dirt Town файлы `.dll` размещаются на GitHub, а не в Workshop.)*
-3. Скопируйте **`WinPixEventRuntime.dll`** в папку с игрой рядом с **`dirttown.exe`** (например, `...\Steam\steamapps\common\Dirt Town\`).
-4. Запустите игру — при первом запуске рядом с `dirttown.exe` появятся `fast_load_config.toml` и лог `dirttown_fast_load.log`.
-5. **Удаление:** удалите `WinPixEventRuntime.dll` (и при желании `fast_load_config.toml`, `fast_load_data_stamp.cache` и `dirttown_fast_load.log`).
+- **Steam Workshop (текстовая страница-гайд):** [Dirt Town: Fast Load (`3864281015`)](https://steamcommunity.com/sharedfiles/filedetails/?id=3864281015) *(по правилам Мастерской Steam для Dirt Town файлы `.dll` размещаются на GitHub Releases, а не в Workshop).*
+- **Способ 1 — Единый установщик в 1 клик (рекомендуется):**
+  1. Скачайте текстовый скрипт **[`DirtTownModInstaller.bat`](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** (`v2.2.0+`) и запустите его.
+  2. Выберите **`Ускоритель загрузки (Fast Load)`** — установщик проверит ветку `staging4`, сделает бэкап сейвов, сверит `SHA256SUMS.txt` и установит/обновит `WinPixEventRuntime.dll`.
+- **Способ 2 — Вручную:**
+  1. Переключите **Dirt Town** на ветку **`staging4`** в Steam.
+  2. Скачайте `DirtTownFastLoad-v1.0.0-win64.zip` из **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**.
+  3. Скопируйте **`WinPixEventRuntime.dll`** в папку с игрой рядом с **`dirttown.exe`** (например, `...\Steam\steamapps\common\Dirt Town\`).
+  4. Запустите игру — при первом запуске рядом с `dirttown.exe` появятся `fast_load_config.toml` и лог `dirttown_fast_load.log`.
+- **Удаление:** удалите через `DirtTownModInstaller.bat` или уберите `WinPixEventRuntime.dll` (и при желании `fast_load_config.toml`, `fast_load_data_stamp.cache` и `dirttown_fast_load.log`).
 
 ### Безопасность, кооп и прозрачность
 - **100% совместимость с кооперативом:** мод не меняет `data.pack`, сохранения, физику, экономику и сетевой протокол, сохраняя побайтово идентичный `data_stamp`.

@@ -1,6 +1,7 @@
 build/
 dist/
 backups/
+workshop/content/
 __pycache__/
 *.pyc
 *.pyo

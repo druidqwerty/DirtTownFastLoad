@@ -1,0 +1,52 @@
+title=Dirt Town: Fast Load — Ускоритель загрузки и превью модов [Гайд • GitHub]
+visibility=public
+description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/ed0b9adad622fa5d68f95d3f7815537a90562fe1/docs/banner.png[/img][/url]
+description=Бесплатно, исходники открыты. Код пишет нейросеть, а с меня — постановка задач, тесты и время. Если мод сделал игру лучше: [url=https://boosty.to/lrgpp]поддержать на Boosty[/url].
+description=
+description=[h1]Dirt Town: Fast Load — Ускоритель загрузки и превью модов (v1.0.0)[/h1]
+description=
+description=Устали ждать по несколько минут на экране [b]«картинки модов X из 179»[/b] и долгих загрузках площадок с большой сборкой модов? [b]Dirt Town: Fast Load[/b] — нативный C++17-ускоритель ([code]WinPixEventRuntime.dll[/code]), который ускоряет генерацию превью, хэширование при старте и загрузку карт — 100% безопасно для коопа и совместимо с [b]Mod Economy[/b], [b]Dirt Town Radio[/b] и [b]Character Skins Pack[/b].
+description=
+description=[h2]Реальные замеры (62 мода / 271 позиция)[/h2]
+description=[list]
+description=[*][b]Генерация превью в ~4 раза быстрее ([code]ensure_mod_pictures[/code]):[/b] 18 новых превью за [b]5,08 с[/b] (~282 мс/шт. против ~1,1–1,4 с/шт. в ванили) + [b]мгновенное переиспользование через hardlink[/b] при обновлении мод-паков, если визуальные файлы машины ([code].toml[/code], [code].mesh[/code], [code].coarse[/code], текстуры) не менялись — правка звуков, скриптов или соседней техники больше не перерендеривает весь пак.
+description=[*][b]Хэш [code]data_stamp[/code] при хосте/входе (4,63 с -> < 1 мс):[/b] сохраняет точный ванильный хэш данных на диск и автоматически пересчитывает его при изменении [code]dirttown.exe[/code], [code]data.pack[/code], [code]dxgi.dll[/code], [code]character_skins/skins.toml[/code] или [code]VERSION.dll[/code].
+description=[*][b]Быстрая загрузка площадок и меню:[/b] убирает 4 синхронных простоя GPU-проб грунта на каждую загрузку (72 простоя GPU снято только на 18 превью), держит [code]data.pack[/code] (310 МБ) отображённым в ОЗУ с 64-битным XOR ([code]PackMmap[/code]) и кэширует неизменяемые ассеты (192 МБ) и декодированные PNG (128 МБ) в памяти.
+description=[/list]
+description=
+description=[h2]ОБЯЗАТЕЛЬНО: ветка staging4[/h2]
+description=ПКМ по [b]Dirt Town[/b] -> [b]Свойства[/b] -> [b]Версии и бета-версии[/b] -> [b]staging4[/b] (код не нужен). На неподдерживаемых билдах каждая группа хуков отключается отдельно без вылета.
+description=
+description=[h2]Что ускоряет мод и настройки ([code]fast_load_config.toml[/code])[/h2]
+description=[list]
+description=[*][b]Попредметный кэш + быстрый рендер ([code]mod_pictures_mode = "fast"[/code]):[/b] индекс визуальных FNV-1a хэшей в [code]mod-pictures/fast_load_pic_index.toml[/code], захват [code]1280x720[/code] (2x SSAA для итоговых [code]640x360[/code]; превью для загрузки в Workshop остаются [code]2560x1440[/code]), [code]25[/code] тиков стабилизации вместо [code]120[/code] и пропуск невидимого аватара. Доступны режимы [code]"skip"[/code] (мгновенный пропуск с заглушками) и [code]"vanilla"[/code].
+description=[*][b][code]PackMmap[/code] + LRU-кэши в ОЗУ:[/b] убирает повторные [code]fopen/fseek/fread/fclose[/code] по [code]data.pack[/code]; сохранения, моды, Workshop и [code]AppData[/code] никогда не кэшируются как неизменяемые.
+description=[*][b]Свободный слот ([code]WinPixEventRuntime.dll[/code]):[/b] использует отладочный слот SDL3 D3D12 (3 экспорта PIX) без конфликтов с [code]VERSION.dll[/code], [code]WINMM.dll[/code] и [code]dxgi.dll[/code].
+description=[/list]
+description=
+description=[h2]Установка (гайд)[/h2]
+description=По правилам Steam Workshop Dirt Town файлы [code].dll[/code] и установщики не выкладываются в Мастерскую — эта страница служит гайдом, файлы качаются с GitHub (с SLSA Build Provenance):
+description=[olist]
+description=[*][b]Способ 1 (1 клик, рекомендуется):[/b] текстовый [code]DirtTownModInstaller.bat[/code] (v2.2.0+) — [code]github.com/druidqwerty/DirtTownModInstaller/releases/latest[/code]. Ставит/обновляет [b]Dirt Town: Fast Load[/b], проверяет [code]staging4[/code], бэкапит сейвы и сверяет SHA-256.
+description=[*][b]Способ 2 (вручную):[/b] скачайте [code]DirtTownFastLoad-v1.0.0-win64.zip[/code] — [code]github.com/druidqwerty/DirtTownFastLoad/releases/latest[/code] и скопируйте [b]WinPixEventRuntime.dll[/b] рядом с [code]dirttown.exe[/code].
+description=[/olist]
+description=
+description=[h2]Безопасность и кооп[/h2]
+description=[list]
+description=[*][b]100% безопасно для коопа и сейвов:[/b] не меняет [code]data.pack[/code], сохранения, физику, экономику и сеть, сохраняя побайтово идентичный [code]data_stamp[/code]. Удаление: убрать [code]WinPixEventRuntime.dll[/code].
+description=[*][b]Открытый код и минимальные зависимости:[/b] статический CRT ([code]/MT[/code]), импорт строго только [code]KERNEL32.dll[/code], ноль обфускации и сетевого кода, ноль работы под [code]DllMain[/code]. Сборка GitHub Actions + [code]SHA256SUMS.txt[/code] + SLSA Build Provenance.
+description=[*][b]SHA-256 (v1.0.0 WinPixEventRuntime.dll, 325,632 B):[/b] [code]F5D5AE9BDB6CC996422D78D3C9ACD0AD1BD5DBB2DF709F80D18438596736CCF0[/code]
+description=[*][b]SHA-256 (v1.0.0 ZIP, 172,773 B):[/b] [code]B87AB7520C4FD2EE485E57BAE19C040B6A495307D22222B3B67E4FEE804F77F1[/code]
+description=[*][b]Исходники:[/b] [code]github.com/druidqwerty/DirtTownFastLoad[/code]
+description=[/list]
+description=
+description=[h2]Мои моды для Dirt Town[/h2]
+description=[list]
+description=[*][b]Dirt Town Mod Installer[/b] (текстовый [code].bat[/code]): [code]github.com/druidqwerty/DirtTownModInstaller/releases/latest[/code]
+description=[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Dirt Town: Mod Economy[/url] — экономика, панель настроек, продажа, тест-драйв и кооп
+description=[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969]Dirt Town: Character Skins Pack[/url] — 40 3D-образов + Гардероб F8 и кооп-синхронизация
+description=[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862616563]Dirt Town Radio[/url] — радио Яндекс Музыки в кабине
+description=[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]Mercedes-Benz G 350 d | Пак Station Wagon 4.5[/url] — 8 единиц техники W464 G 350 d
+description=[/list]
+description=
+description=© 2026 druidqwerty. Лицензия MIT.
