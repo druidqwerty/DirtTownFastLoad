@@ -15,6 +15,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include "cache_temp.h"
 
 namespace dtfl {
 
@@ -584,13 +585,13 @@ bool SaveCachedDataStamp(
     }
     payload.append(tail, static_cast<size_t>(n));
 
-    const std::wstring tmpPath = cachePath + L".tmp";
+    const std::wstring tmpPath = CacheTempPath(cachePath);
     HANDLE hFile = CreateFileW(
         tmpPath.c_str(),
         GENERIC_WRITE,
         0,
         nullptr,
-        CREATE_ALWAYS,
+        CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
     if (hFile == INVALID_HANDLE_VALUE) {

@@ -16,6 +16,8 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -189,13 +191,13 @@ struct ScopedTempDir {
             static_cast<unsigned long>(GetCurrentProcessId()),
             static_cast<unsigned int>(s_counter)
         );
+        if (!CreateDirectoryW(dirBuf, nullptr)) return false;
         path = dirBuf;
-        DeleteDirectoryRecursive(path);
-        return CreateDirectoryW(path.c_str(), nullptr) != FALSE;
+        return true;
     }
 
     ~ScopedTempDir() {
-        DeleteDirectoryRecursive(path);
+        if (!path.empty()) DeleteDirectoryRecursive(path);
     }
 };
 
@@ -602,7 +604,7 @@ bool Test4_LruCachesAndImmutabilityGuard() {
         "dataRoot/ui/start.toml allowed with pack"
     );
     EXPECT_TRUE(dtfl::IsImmutableAssetPath("data/sites/valley/site.toml", dataRoot, true), "data/sites allowed with pack");
-    EXPECT_TRUE(dtfl::IsImmutableAssetPath("avatar/dtskins/foo.skin", dataRoot, true), "avatar/dtskins allowed with pack");
+    EXPECT_TRUE(!dtfl::IsImmutableAssetPath("mods/foo/avatar/dtskins/foo.skin", dataRoot, true), "mod path takes priority over virtual skin prefix");
 
     // Allowed/rejected when hasPack == false
     EXPECT_TRUE(!dtfl::IsImmutableAssetPath("data/sites/valley/site.toml", dataRoot, false), "data/ rejected without pack");
@@ -610,13 +612,16 @@ bool Test4_LruCachesAndImmutabilityGuard() {
         !dtfl::IsImmutableAssetPath(dtfl::NormalizeAssetKey(dataRoot + "/ui/start.toml"), dataRoot, false),
         "dataRoot/ rejected without pack"
     );
-    EXPECT_TRUE(dtfl::IsImmutableAssetPath("avatar/dtskins/foo.skin", dataRoot, false), "avatar/dtskins allowed without pack");
+    EXPECT_TRUE(!dtfl::IsImmutableAssetPath("avatar/dtskins/foo.skin", dataRoot, false), "loose skin is mutable");
 
     // Always rejected mutable / traversal paths
     static constexpr const char* kRejected[] = {
         "",
         "c:/users/x/appdata/roaming/dirt town/saves/s1.toml",
         "mods/foo/mod.toml",
+        "avatar/dtskins/foo.skin",
+        "data/avatar/dtskins/foo.skin",
+        "data/workshop/foo.png",
         "workshop-mods/123/crane.toml",
         "../secret.toml",
         "data/../secret.toml",
@@ -651,6 +656,11 @@ bool Test4_LruCachesAndImmutabilityGuard() {
     EXPECT_TRUE(cache.GetStats().currentBytes <= 100, "byte budget enforced");
     EXPECT_TRUE(cache.GetStats().evictions >= 1, "eviction counter incremented");
 
+    cache.Put("k1", std::string(26, 'z'));
+    EXPECT_TRUE(!cache.Get("k1", val), "oversized replacement must invalidate old value");
+    cache.Put("empty", {});
+    EXPECT_TRUE(!cache.Get("empty", val), "empty assets must not grow metadata without bound");
+
     // ImageLruCache roundtrip
     dtfl::ImageLruCache imgCache(512);
     std::vector<uint8_t> rgba(64);
@@ -667,6 +677,9 @@ bool Test4_LruCachesAndImmutabilityGuard() {
     EXPECT_EQ_U64(static_cast<uint64_t>(outH), 4, "image height");
     EXPECT_TRUE(outRgba == rgba, "image RGBA bytes match");
 
+    imgCache.Put("ui/icon.png", 4, 4, rgba.data(), rgba.size() - 1);
+    EXPECT_TRUE(!imgCache.GetCopy("ui/icon.png", outW, outH, outRgba), "reject incomplete RGBA and drop old entry");
+    EXPECT_EQ_U64(imgCache.GetStats().currentBytes, 0, "image accounting after rejection");
     std::vector<uint8_t> oversizedRgba(200, 0x55);
     imgCache.Put("ui/huge.png", 10, 5, oversizedRgba.data(), oversizedRgba.size());
     EXPECT_TRUE(!imgCache.GetCopy("ui/huge.png", outW, outH, outRgba), "Oversized image must be skipped");
@@ -714,7 +727,9 @@ bool Test5_StampFingerprintInvalidation() {
     EXPECT_TRUE(fp1.dxgi_present && fp1.skins_toml_present && fp1.version_dll_present, "optional files detected");
 
     constexpr uint64_t kExpectedStamp = 0xCAFEBABE12345678ull;
+    EXPECT_TRUE(WriteTextFile(cachePath + L".tmp", "other"), "stage competing temporary file");
     EXPECT_TRUE(dtfl::SaveCachedDataStamp(cachePath, fp1, kExpectedStamp), "SaveCachedDataStamp");
+    EXPECT_TRUE(FileExistsW(cachePath + L".tmp"), "must not consume another writer's temporary file");
 
     uint64_t loadedStamp = 0;
     EXPECT_TRUE(dtfl::LoadCachedDataStamp(cachePath, fp1, loadedStamp), "LoadCachedDataStamp HIT");
@@ -898,6 +913,10 @@ bool Test6_PicCacheAndTomlTransforms() {
     fakeJpeg[2] = 0xFFu;
     fakeJpeg[3] = 0xE0u;
     const std::wstring oldJpgPath = picsDir + L"\\" + dtfl::Utf8ToWide(oldFilename);
+    EXPECT_TRUE(WriteWholeFile(oldJpgPath, fakeJpeg.data(), fakeJpeg.size()), "Write truncated JPEG");
+    EXPECT_TRUE(!dtfl::IsValidJpegFile(oldJpgPath), "missing JPEG end marker");
+    fakeJpeg[2046] = 0xFF;
+    fakeJpeg[2047] = 0xD9;
     EXPECT_TRUE(WriteWholeFile(oldJpgPath, fakeJpeg.data(), fakeJpeg.size()), "Write valid dummy JPEG");
     EXPECT_TRUE(dtfl::IsValidJpegFile(oldJpgPath), "IsValidJpegFile valid");
 
@@ -946,11 +965,56 @@ bool Test6_PicCacheAndTomlTransforms() {
         picsDir, { item }, reloadedWarm, nullptr
     );
     EXPECT_EQ_U64(warmUpdatedCount, 0, "Warm UpdatePicIndexAfterRender must return 0 updates");
+    EXPECT_TRUE(WriteTextFile(idxPath + L".tmp", "pending"), "stage separate writer");
+    std::atomic<unsigned> successes{0};
+    auto publish = [&](uint64_t revision) {
+        dtfl::PicIndex snapshot;
+        for (uint64_t i = 0; i < 16; ++i) {
+            snapshot.Upsert("crane", i, dtfl::FormatModPictureFilename("crane", revision + i));
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (snapshot.SaveAtomic(idxPath)) ++successes;
+        }
+    };
+    std::thread first(publish, 100ull), second(publish, 200ull);
+    first.join();
+    second.join();
+    dtfl::PicIndex finalIndex;
+    EXPECT_TRUE(successes > 0 && finalIndex.Load(idxPath) && finalIndex.Size() == 16, "complete parallel snapshot");
+    EXPECT_TRUE(FileExistsW(idxPath + L".tmp"), "parallel saves preserve unrelated file");
+    const auto* start = finalIndex.Find("crane", 0);
+    EXPECT_TRUE(start, "first row");
+    const uint64_t base = start->cached_filename == dtfl::FormatModPictureFilename("crane", 100) ? 100 : 200;
+    for (uint64_t i = 0; i < 16; ++i) {
+        const auto* row = finalIndex.Find("crane", i);
+        EXPECT_TRUE(row && row->cached_filename == dtfl::FormatModPictureFilename("crane", base + i), "no mixed snapshots");
+    }
     EXPECT_TRUE(
         reloadedWarm.HasFilename(item.item_id, newFilename),
         "PicIndex::HasFilename remains true after warm pass"
     );
 
+    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, "../other.jpg"), "only canonical picture names");
+    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, dtfl::FormatModPictureFilename("other", 1)), "reject wrong item");
+    item.mod_hash++;
+    const auto busy = picsDir + L"\\" + dtfl::Utf8ToWide(dtfl::FormatModPictureFilename("crane", item.mod_hash));
+    EXPECT_TRUE(WriteTextFile(busy, "busy"), "stage incomplete game write");
+    computedHashes["stale"] = 1;
+    const auto conflict = dtfl::PrepassModPictures(picsDir, {item}, reloadedWarm, &computedHashes);
+    EXPECT_EQ_U64(conflict.linked_from_cache, 0, "do not overwrite incomplete target");
+    EXPECT_TRUE(computedHashes.count("stale") == 0, "fresh prepass snapshot");
+    std::vector<uint8_t> data;
+    EXPECT_TRUE(ReadWholeFile(busy, data) && std::string(data.begin(), data.end()) == "busy", "target intact");
+    item.item_id = "../crane";
+    EXPECT_EQ_U64(dtfl::PrepassModPictures(picsDir, {item}, reloadedWarm).errors, 1, "reject path as item id");
+
+    EXPECT_TRUE(WriteTextFile(modDir + L"\\crane.toml", "file='a.toml'"), "deep root");
+    EXPECT_TRUE(WriteTextFile(modDir + L"\\a.toml", "file='b.toml'"), "deep a");
+    EXPECT_TRUE(WriteTextFile(modDir + L"\\b.toml", "file='c.toml'"), "deep b");
+    EXPECT_TRUE(WriteTextFile(modDir + L"\\c.toml", "mesh='crane.mesh'\nref='a.toml'"), "deep cycle");
+    EXPECT_TRUE(dtfl::ComputeItemVisualHash(modDir, "crane", hash0), "scan cyclic graph");
+    EXPECT_TRUE(WriteTextFile(modDir + L"\\crane.mesh", "MESH_CRANE_V3"), "deep update");
+    EXPECT_TRUE(dtfl::ComputeItemVisualHash(modDir, "crane", hash2) && hash0 != hash2, "deep mesh update invalidates preview");
     std::printf("PASS: Test 6 (PicCache visual hash + PrepassModPictures reuse + TOML transforms)\n");
     return true;
 }
@@ -1044,6 +1108,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::printf("\nALL 7 TESTS PASSED!\n");
+    std::printf("\nAll executed tests passed (see SKIP lines for excluded tests).\n");
     return 0;
 }

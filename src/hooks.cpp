@@ -283,7 +283,8 @@ bool __fastcall Hook_read_asset(const LibstdcxxString* path, LibstdcxxString* ou
 
     // Picture-mode virtual overrides (strictly scoped to ensure_mod_pictures in Fast mode;
     // NEVER stored in g_assetCache so normal gameplay reads remain untouched).
-    if (tl_inEnsureModPictures > 0 && g_config.mod_pictures_mode == ModPicturesMode::Fast) {
+    if (tl_inEnsureModPictures > 0 && g_config.mod_pictures_mode == ModPicturesMode::Fast &&
+        (normKey == "avatar.toml" || IsImmutableAssetPath(normKey, dataRootNorm, true))) {
         const bool isPictureToml =
             normKey == "ui/picture.toml" || EndsWith(normKey, "/ui/picture.toml");
         if (isPictureToml && g_config.picture_settle_ticks < 120) {
@@ -377,32 +378,12 @@ DecodedImage* __fastcall Hook_decode_image(DecodedImage* outSret, const Libstdcx
     const std::string_view dataRootNorm = GetNormalizedDataRoot();
     const bool hasPack = HasActivePack();
 
-    std::string cacheKey;
-    if (IsImmutableAssetPath(norm, dataRootNorm, hasPack)) {
-        cacheKey = norm;
-    } else {
-        const std::wstring widePath = Utf8ToWide(rawPath);
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (widePath.empty() ||
-            GetFileAttributesExW(widePath.c_str(), GetFileExInfoStandard, &fad) == FALSE ||
-            (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            return g_origDecodeImage(outSret, path);
-        }
-        const uint64_t fsize =
-            (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) |
-            static_cast<uint64_t>(fad.nFileSizeLow);
-        const uint64_t mtime =
-            (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-            static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
-        char suffix[64]{};
-        _snprintf_s(
-            suffix, sizeof(suffix), _TRUNCATE, "|%llx|%llx",
-            static_cast<unsigned long long>(fsize),
-            static_cast<unsigned long long>(mtime)
-        );
-        cacheKey = norm;
-        cacheKey.append(suffix);
+    // Workshop replacements can preserve both size and timestamp. Let the
+    // game and other mods resolve mutable or virtual images on every request.
+    if (!IsImmutableAssetPath(norm, dataRootNorm, hasPack)) {
+        return g_origDecodeImage(outSret, path);
     }
+    const auto& cacheKey = norm;
 
     int32_t w = 0;
     int32_t h = 0;
@@ -453,7 +434,8 @@ uint64_t __fastcall Hook_data_stamp_compute(const LibstdcxxString* dataRoot) {
 
     const uint64_t stamp = g_origDataStampCompute(dataRoot);
     bool saved = false;
-    if (fpValid && !cachePath.empty()) {
+    StampFingerprint after{};
+    if (fpValid && !cachePath.empty() && ComputeStampFingerprint(g_gameDir, after) && after == fp) {
         saved = SaveCachedDataStamp(cachePath, fp, stamp);
     }
     log::Info(
@@ -687,7 +669,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
     log::Init(g_gameDir + L"\\dirttown_fast_load.log", g_config.verbose_log);
 
     log::Info(
-        "Dirt Town: Fast Load v1.0.0 starting (configCreated=%s, enabled=%s, packMmap=%s, "
+        "Dirt Town: Fast Load v1.0.1 starting (configCreated=%s, enabled=%s, packMmap=%s, "
         "assetCache=%s/%uMB, imageCache=%s/%uMB, dataStamp=%s, skipGpuDiag=%s, "
         "modPictures=%s, picPerItem=%s, picWidth=%u, picTicks=%u, skipPicAvatar=%s, verbose=%s)",
         createdConfig ? "yes" : "no",

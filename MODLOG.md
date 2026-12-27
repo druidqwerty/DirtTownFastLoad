@@ -1,5 +1,15 @@
 # MODLOG — Dirt Town: Fast Load
 
+## v1.0.1 (2026-12-27) — cache reliability
+- Local staging4: 7 test groups and 17/17 signatures, dedicated modkit registry passed. All 10 hooks installed, including the asset reader after Character Skins, with Radio, Economy and G 350 d present. The game reached the menu and exited cleanly. No live co-op or performance claim.
+- Reproduced three failures against prior code: a mutable mod path containing `avatar/dtskins` was cached, saving the startup cache consumed someone else's `.tmp`, and a truncated JPEG passed as complete.
+- Startup and picture snapshots now use exclusive per-writer temporary files. Recheck the startup fingerprint before saving a miss. Concurrent writers publish complete snapshots, not a merged index (last successful writer wins).
+- Reject noncanonical preview filenames, incomplete JPEG markers and unsafe item names. Never delete/overwrite an existing game preview during prepass; copy fallback publishes a staged file without replacement. A damaged existing target is left for the game. Check nested visual files beyond two levels with cycle detection and limits of 256 TOMLs, 16 MiB total TOML and 4096 dependencies; use a fresh prepass map keyed by the actual target filename.
+- Virtual skins and mutable images bypass RAM caching. Limit thumbnail TOML overrides to game paths; reject empty assets and inconsistent RGBA sizes and drop old LRU entries on rejected replacements. Mutable images may require extra decoding.
+- MSVC 19.51 Release x64 `/W4 /WX`: `cmake -S . -B build/audit101 -A x64`, `cmake --build build/audit101 --config Release --parallel 4`, `$env:CI='true'; ctest --test-dir build/audit101 -C Release --repeat until-fail:10 --output-on-failure`: 10/10 runs passed, including parallel index writes. Six groups ran per pass, real EXE/AOB group intentionally skipped. The suite now reports exclusions and does not pre-delete an existing test directory.
+- `dist/v1.0.1/DirtTownFastLoad-v1.0.1-win64.zip`: verified four files against inputs, re-tested extracted DLL (KERNEL32-only, 3 PIX exports). Include MinHook license and bilingual notes via release workflow; Workshop drafts EN/RU remain guide-only. No public CI or scan results claimed.
+- Follow-up: test cold/warm thumbnails, pack changes between starts and co-op with the other proxies on staging4. No hot-swap support for the mapped base pack. Startup metadata/edge checks are not a full content comparison; JPEG marker checks are not a decoder.
+
 ## v1.0.0 (2026-12-26)
 - Initial native C++17 implementation compiled as a zero-conflict `WinPixEventRuntime.dll` proxy (`KERNEL32.dll`-only imports, `/MT /W4 /WX /utf-8 /Brepro`).
 - Loader-lock-safe initialization: `OnProcessAttach` spawns a lightweight worker thread and defers all AOB scanning, I/O, and MinHook setup to `EnsureInitialized()` via `InitOnceExecuteOnce`.

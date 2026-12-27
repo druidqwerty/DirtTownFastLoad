@@ -56,7 +56,8 @@ jobs:
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "ci-$($env:GITHUB_SHA.Substring(0, 8))" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipPath = "dist/$($env:PROJECT_NAME)-$tag-win64.zip"
-          Compress-Archive -Path "build/$($env:DLL_NAME)","LICENSE","README.md" -DestinationPath $zipPath -Force
+          Copy-Item third_party/minhook/LICENSE.txt dist/MinHook.LICENSE.txt
+          Compress-Archive -Path "build/$($env:DLL_NAME)","LICENSE","README.md","dist/MinHook.LICENSE.txt" -DestinationPath $zipPath -Force
           $dllHash = (Get-FileHash "build/$($env:DLL_NAME)" -Algorithm SHA256).Hash
           $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
           "$dllHash  $($env:DLL_NAME)`n$zipHash  $($env:PROJECT_NAME)-$tag-win64.zip`n" | Set-Content dist/SHA256SUMS.txt -Encoding utf8NoBOM
@@ -81,7 +82,7 @@ jobs:
             build/${{ env.DLL_NAME }}
 
       - name: Publish GitHub Release on version tags
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -90,12 +91,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $tag = "${{ steps.pkg.outputs.tag }}"
           $zip = "${{ steps.pkg.outputs.zip_path }}"
-          $PSNativeCommandUseErrorActionPreference = $false
-          gh release view $tag *> $null
-          $releaseExists = ($LASTEXITCODE -eq 0)
-          $PSNativeCommandUseErrorActionPreference = $true
-          if ($releaseExists) {
-            gh release upload $tag $zip dist/SHA256SUMS.txt --clobber
-          } else {
-            gh release create $tag $zip dist/SHA256SUMS.txt --title "$($env:PROJECT_NAME) $tag" --generate-notes
-          }
+          $notesFile = "docs/RELEASE_$($tag.TrimStart('v')).md"
+          if (-not (Test-Path -LiteralPath $notesFile -PathType Leaf)) { throw "Missing release notes: $notesFile" }
+          gh release create $tag $zip dist/SHA256SUMS.txt --verify-tag --title "$($env:PROJECT_NAME) $tag" --notes-file $notesFile

@@ -99,10 +99,11 @@ bool IsImmutableAssetPath(
         return false;
     }
 
-    // 2. Always allow in-session virtual skin assets served by dxgi.dll.
+    // 2. Virtual skins belong to dxgi.dll, not the immutable base pack.
     if (StartsWith(normalizedPath, "avatar/dtskins/") ||
-        Contains(normalizedPath, "/avatar/dtskins/")) {
-        return true;
+        Contains(normalizedPath, "/avatar/dtskins/") ||
+        Contains(normalizedPath, "/workshop/")) {
+        return false;
     }
 
     // 3. Always reject mutable user/mod/cache locations.
@@ -211,14 +212,22 @@ bool AssetLruCache::Get(const std::string& key, std::string& outBytes) {
 
 void AssetLruCache::Put(const std::string& key, std::string_view bytes) {
     ExclusiveLockGuard guard(lock_);
-    if (maxBytes_ == 0 || bytes.size() > maxBytes_ / 4) {
+    auto it = map_.find(key);
+    if (bytes.empty() || bytes.size() > maxBytes_ / 4) {
+        if (it != map_.end()) {
+            stats_.currentBytes -= it->second->data.size();
+            lru_.erase(it->second);
+            map_.erase(it);
+            stats_.entryCount = lru_.size();
+            ++stats_.evictions;
+        }
         return;
     }
 
-    auto it = map_.find(key);
     if (it != map_.end()) {
+        std::string replacement(bytes);
         stats_.currentBytes -= it->second->data.size();
-        it->second->data.assign(bytes.data(), bytes.size());
+        it->second->data.swap(replacement);
         stats_.currentBytes += it->second->data.size();
         lru_.splice(lru_.begin(), lru_, it->second);
         ++stats_.inserts;
@@ -335,16 +344,25 @@ void ImageLruCache::Put(
     const uint8_t* rgba,
     size_t byteSize) {
     ExclusiveLockGuard guard(lock_);
-    if (maxBytes_ == 0 || w <= 0 || h <= 0 || !rgba || byteSize == 0 || byteSize > maxBytes_ / 4) {
+    auto it = map_.find(key);
+    if (w <= 0 || h <= 0 || !rgba || byteSize > maxBytes_ / 4 ||
+        static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4 != byteSize) {
+        if (it != map_.end()) {
+            stats_.currentBytes -= it->second->rgba.size();
+            lru_.erase(it->second);
+            map_.erase(it);
+            stats_.entryCount = lru_.size();
+            ++stats_.evictions;
+        }
         return;
     }
 
-    auto it = map_.find(key);
     if (it != map_.end()) {
+        std::vector<uint8_t> replacement(rgba, rgba + byteSize);
         stats_.currentBytes -= it->second->rgba.size();
         it->second->width = w;
         it->second->height = h;
-        it->second->rgba.assign(rgba, rgba + byteSize);
+        it->second->rgba.swap(replacement);
         stats_.currentBytes += it->second->rgba.size();
         lru_.splice(lru_.begin(), lru_, it->second);
         ++stats_.inserts;
