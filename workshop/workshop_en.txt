@@ -3,22 +3,22 @@ visibility=public
 description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/bc9911cd1192338d7f2a9860a33c5fb4f5f32e2d/docs/banner.png[/img][/url]
 description=Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [url=https://boosty.to/lrgpp]support on Boosty[/url].
 description=
-description=[h1]Dirt Town: Fast Load v1.0.1[/h1]
+description=[h1]Dirt Town: Fast Load v1.0.2[/h1]
 description=Spend less time waiting for mod previews after updating a vehicle pack. Fast Load reuses pictures of unchanged machines, speeds up new thumbnails and caches game assets for repeat loads.
 description=
 description=[h2]What's new[/h2]
-description=A model or texture changed several configuration files deep? Fast Load now follows those references. It skips JPEGs missing their end marker, leaves existing files alone and no longer keeps virtual skins as fixed assets.
+description=Updated all 17 AOB signatures and prologues for Dirt Town [b]staging5[/b] (0.2.0 d92831bb5c11, build 20263610013, Steam buildid 27700264). Hardened [code]read_asset[/code] (48-byte anchor rejecting twin function), [code]data_stamp_compute[/code], [code]ensure_mod_pictures[/code] and [code]load_skin_mesh[/code] against false matches. Game ABI and [code]data.pack[/code] format are unchanged.
 description=
 description=[h2]Install on Windows x64[/h2]
-description=This Workshop page is a guide only. Subscribing does not install a DLL. In Steam, open Dirt Town → Properties → Game Versions & Betas → [b]staging4[/b]. Close the game before updating mods.
+description=This Workshop page is a guide only. Subscribing does not install a DLL. In Steam, open Dirt Town → Properties → Game Versions & Betas → [b]staging5[/b] (0.2.0 d92831bb5c11, buildid 27700264). Close the game before updating mods.
 description=[olist]
 description=[*]Choose Fast Load in the optional Dirt Town Mod Installer: [code]github.com/druidqwerty/DirtTownModInstaller/releases/latest[/code]
-description=[*]Or download [code]DirtTownFastLoad-v1.0.1-win64.zip[/code] from [code]github.com/druidqwerty/DirtTownFastLoad/releases/latest[/code]. Copy only [code]WinPixEventRuntime.dll[/code] beside [code]dirttown.exe[/code]. Do not overwrite another mod's DLL.
+description=[*]Or download [code]DirtTownFastLoad-v1.0.2-win64.zip[/code] from [code]github.com/druidqwerty/DirtTownFastLoad/releases/latest[/code]. Copy only [code]WinPixEventRuntime.dll[/code] beside [code]dirttown.exe[/code]. Do not overwrite another mod's DLL.
 description=[/olist]
 description=In [code]fast_load_config.toml[/code], set [code]mod_pictures_mode[/code] to [code]"fast"[/code] for faster previews, [code]"vanilla"[/code] for normal rendering or [code]"skip"[/code] for placeholders.
 description=
 description=[h2]Save-Guard and compatibility[/h2]
-description=You can add or remove Fast Load on existing saves: it does not write save data. Back up saves first. To uninstall, close the game and remove Fast Load's DLL. Other mods are optional. Verified startup with all five mods. Live co-op was not tested.
+description=You can add or remove Fast Load on existing saves: it does not write save data. Back up saves first. To uninstall, close the game and remove Fast Load's DLL. Other mods are optional. Offline tests passed (7/7 groups, 17/17 AOB signatures with simulated dxgi.dll jump tolerance on real staging5 dirttown.exe). Live startup and co-op were not re-run in this build.
 description=Unsigned proxy DLLs can trigger antivirus warnings. Compare SHA-256 with the matching GitHub release's [code]SHA256SUMS.txt[/code] and search the hash on [url=https://www.virustotal.com/gui/home/search]VirusTotal[/url].
 description=Source, build provenance and details: [code]github.com/druidqwerty/DirtTownFastLoad[/code]
 description=

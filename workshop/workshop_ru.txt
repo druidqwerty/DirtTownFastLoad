@@ -3,22 +3,22 @@ visibility=public
 description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/bc9911cd1192338d7f2a9860a33c5fb4f5f32e2d/docs/banner-ru.png[/img][/url]
 description=Бесплатно, исходники открыты. Код пишет нейросеть, а с меня — постановка задач, тесты и время. Если мод сделал игру лучше: [url=https://boosty.to/lrgpp]поддержать на Boosty[/url].
 description=
-description=[h1]Dirt Town: Fast Load v1.0.1[/h1]
+description=[h1]Dirt Town: Fast Load v1.0.2[/h1]
 description=Обновили одну машину в большом паке? Fast Load повторно использует картинки неизменённой техники, ускоряет создание новых превью и сохраняет ресурсы игры в памяти для следующих загрузок.
 description=
 description=[h2]Что изменилось[/h2]
-description=Теперь мод замечает изменения моделей и текстур, даже если путь к ним указан через несколько вложенных файлов настроек. Он не переносит оборванные JPEG без конечной метки, не заменяет уже существующие превью и не считает виртуальные скины неизменяемыми.
+description=Обновлены все 17 AOB-сигнатур и прологов под ветку [b]staging5[/b] (0.2.0 d92831bb5c11, build 20263610013, Steam buildid 27700264). Ужесточены шаблоны [code]read_asset[/code] (48-байтный якорь отсекает близнеца), [code]data_stamp_compute[/code], [code]ensure_mod_pictures[/code] и [code]load_skin_mesh[/code] от ложных совпадений. ABI игры и формат [code]data.pack[/code] не изменились.
 description=
 description=[h2]Установка на Windows x64[/h2]
-description=В Мастерской только инструкция. Подписка не устанавливает DLL. В Steam выберите Dirt Town → Свойства → Версии и бета-версии → [b]staging4[/b]. Перед обновлением модов закройте игру.
+description=В Мастерской только инструкция. Подписка не устанавливает DLL. В Steam выберите Dirt Town → Свойства → Версии и бета-версии → [b]staging5[/b] (0.2.0 d92831bb5c11, buildid 27700264). Перед обновлением модов закройте игру.
 description=[olist]
 description=[*]Выберите Fast Load в установщике Dirt Town Mod Installer: [code]github.com/druidqwerty/DirtTownModInstaller/releases/latest[/code]
-description=[*]Или скачайте [code]DirtTownFastLoad-v1.0.1-win64.zip[/code] с [code]github.com/druidqwerty/DirtTownFastLoad/releases/latest[/code]. Скопируйте только [code]WinPixEventRuntime.dll[/code] рядом с [code]dirttown.exe[/code]. Не заменяйте одноимённую DLL другого мода.
+description=[*]Или скачайте [code]DirtTownFastLoad-v1.0.2-win64.zip[/code] с [code]github.com/druidqwerty/DirtTownFastLoad/releases/latest[/code]. Скопируйте только [code]WinPixEventRuntime.dll[/code] рядом с [code]dirttown.exe[/code]. Не заменяйте одноимённую DLL другого мода.
 description=[/olist]
 description=В [code]fast_load_config.toml[/code] выберите для [code]mod_pictures_mode[/code] режим [code]"fast"[/code] для ускорения превью, [code]"vanilla"[/code] для стандартного рендера или [code]"skip"[/code] для заглушек.
 description=
 description=[h2]Save-Guard и совместимость[/h2]
-description=Мод можно поставить и убрать на существующем сохранении: он не записывает данные в сейвы. Сначала сделайте резервную копию. Для удаления закройте игру и уберите DLL Fast Load. Другие моды не обязательны. Проверили запуск пяти модов вместе. Кооператив не проверяли.
+description=Мод можно поставить и убрать на существующем сохранении: он не записывает данные в сейвы. Сначала сделайте резервную копию. Для удаления закройте игру и уберите DLL Fast Load. Другие моды не обязательны. Офлайн-тесты пройдены (7/7 групп, 17/17 AOB-сигнатур с симуляцией прыжка dxgi.dll на реальном dirttown.exe staging5). Живой запуск и кооператив в этой сборке не перепроверялись.
 description=Неподписанная прокси-DLL может вызвать предупреждение антивируса. Сверьте SHA-256 с [code]SHA256SUMS.txt[/code] нужного релиза GitHub и найдите хэш на [url=https://www.virustotal.com/gui/home/search]VirusTotal[/url].
 description=Исходники, сведения о сборке и подробности: [code]github.com/druidqwerty/DirtTownFastLoad[/code]
 description=

@@ -273,7 +273,8 @@ std::vector<uint8_t> BuildMinimalPe64(uint32_t timeDateStamp, uint32_t checkSum)
 
 bool IsCiEnvironment(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--ci") == 0) {
+        if (std::strcmp(argv[i], "--ci") == 0 ||
+            std::strcmp(argv[i], "--skip-game-exe") == 0) {
             return true;
         }
     }
@@ -390,7 +391,7 @@ bool Test1_DllPeAuditAndLiveLoad(const std::wstring& dllPath) {
 // ============================================================================
 bool Test2_AobRealGameBinary(bool ciMode) {
     if (ciMode) {
-        std::printf("SKIP: Test 2 (CI mode)\n");
+        std::printf("SKIP: Test 2 (CI or --skip-game-exe)\n");
         return true;
     }
 
@@ -453,23 +454,23 @@ bool Test2_AobRealGameBinary(bool ciMode) {
     const bool ok = dtfl::ResolveTargetsFromText(textCopy.data(), textCopy.size(), textVA, targets, &diag);
     EXPECT_TRUE(ok, "ResolveTargetsFromText failed on real dirttown.exe");
 
-    EXPECT_EQ_U64(targets.game_operator_new - kFakeBase, 0x01C974D0ull, "game_operator_new RVA");
-    EXPECT_EQ_U64(targets.std_string_dtor - kFakeBase, 0x01C4E810ull, "std_string_dtor RVA");
-    EXPECT_EQ_U64(targets.game_operator_delete - kFakeBase, 0x01C97450ull, "game_operator_delete RVA");
-    EXPECT_EQ_U64(targets.pack_read_raw - kFakeBase, 0x013546B0ull, "pack_read_raw RVA");
-    EXPECT_EQ_U64(targets.read_asset - kFakeBase, 0x01358D90ull, "read_asset RVA");
-    EXPECT_EQ_U64(targets.get_data_root - kFakeBase, 0x01347BE0ull, "get_data_root RVA");
-    EXPECT_EQ_U64(targets.get_pack_ptr - kFakeBase, 0x01347BF0ull, "get_pack_ptr RVA");
-    EXPECT_EQ_U64(targets.decode_image - kFakeBase, 0x003B1B20ull, "decode_image RVA");
-    EXPECT_EQ_U64(targets.data_stamp_compute - kFakeBase, 0x008D8210ull, "data_stamp_compute RVA");
-    EXPECT_EQ_U64(targets.ground_probe - kFakeBase, 0x011057C0ull, "ground_probe RVA");
-    EXPECT_EQ_U64(targets.ground_scan - kFakeBase, 0x00C761B0ull, "ground_scan RVA");
-    EXPECT_EQ_U64(targets.ensure_mod_pictures - kFakeBase, 0x009499D0ull, "ensure_mod_pictures RVA");
-    EXPECT_EQ_U64(targets.take_mod_picture - kFakeBase, 0x009412D0ull, "take_mod_picture RVA");
-    EXPECT_EQ_U64(targets.backdrop_build - kFakeBase, 0x009390D0ull, "backdrop_build RVA");
-    EXPECT_EQ_U64(targets.load_skin_mesh - kFakeBase, 0x0054C8E0ull, "load_skin_mesh RVA");
-    EXPECT_EQ_U64(targets.get_mod_registry - kFakeBase, 0x004A8A50ull, "get_mod_registry RVA");
-    EXPECT_EQ_U64(targets.get_user_dir - kFakeBase, 0x007E7C60ull, "get_user_dir RVA");
+    EXPECT_EQ_U64(targets.game_operator_new - kFakeBase, 0x01B24CE0ull, "game_operator_new RVA");
+    EXPECT_EQ_U64(targets.std_string_dtor - kFakeBase, 0x01AF13B0ull, "std_string_dtor RVA");
+    EXPECT_EQ_U64(targets.game_operator_delete - kFakeBase, 0x01B24C60ull, "game_operator_delete RVA");
+    EXPECT_EQ_U64(targets.pack_read_raw - kFakeBase, 0x01273D10ull, "pack_read_raw RVA");
+    EXPECT_EQ_U64(targets.read_asset - kFakeBase, 0x012768F0ull, "read_asset RVA");
+    EXPECT_EQ_U64(targets.get_data_root - kFakeBase, 0x0126EEC0ull, "get_data_root RVA");
+    EXPECT_EQ_U64(targets.get_pack_ptr - kFakeBase, 0x0126EF10ull, "get_pack_ptr RVA");
+    EXPECT_EQ_U64(targets.decode_image - kFakeBase, 0x003C8B00ull, "decode_image RVA");
+    EXPECT_EQ_U64(targets.data_stamp_compute - kFakeBase, 0x008B1F50ull, "data_stamp_compute RVA");
+    EXPECT_EQ_U64(targets.ground_probe - kFakeBase, 0x0104A830ull, "ground_probe RVA");
+    EXPECT_EQ_U64(targets.ground_scan - kFakeBase, 0x00C0DCB0ull, "ground_scan RVA");
+    EXPECT_EQ_U64(targets.ensure_mod_pictures - kFakeBase, 0x0090FCA0ull, "ensure_mod_pictures RVA");
+    EXPECT_EQ_U64(targets.take_mod_picture - kFakeBase, 0x00901660ull, "take_mod_picture RVA");
+    EXPECT_EQ_U64(targets.backdrop_build - kFakeBase, 0x00900A20ull, "backdrop_build RVA");
+    EXPECT_EQ_U64(targets.load_skin_mesh - kFakeBase, 0x005714E0ull, "load_skin_mesh RVA");
+    EXPECT_EQ_U64(targets.get_mod_registry - kFakeBase, 0x004CC690ull, "get_mod_registry RVA");
+    EXPECT_EQ_U64(targets.get_user_dir - kFakeBase, 0x007E5740ull, "get_user_dir RVA");
 
     EXPECT_TRUE(targets.has_pack_mmap, "has_pack_mmap");
     EXPECT_TRUE(targets.has_asset_cache, "has_asset_cache");
@@ -480,7 +481,7 @@ bool Test2_AobRealGameBinary(bool ciMode) {
     EXPECT_TRUE(!targets.read_asset_already_hooked, "read_asset_already_hooked should be false on clean binary");
 
     // Simulate dxgi.dll MinHook 5-byte relative JMP at read_asset entry
-    const size_t readAssetOff = static_cast<size_t>(0x01358D90ull - textSec->VirtualAddress);
+    const size_t readAssetOff = static_cast<size_t>(0x012768F0ull - textSec->VirtualAddress);
     EXPECT_TRUE(readAssetOff + 5 <= textCopy.size(), "read_asset offset in .text");
     const uint8_t fakeJmp[5] = { 0xE9, 0x11, 0x22, 0x33, 0x44 };
     std::memcpy(textCopy.data() + readAssetOff, fakeJmp, sizeof(fakeJmp));
@@ -491,7 +492,7 @@ bool Test2_AobRealGameBinary(bool ciMode) {
         textCopy.data(), textCopy.size(), textVA, hookedTargets, &hookedDiag
     );
     EXPECT_TRUE(okHooked, "ResolveTargetsFromText failed with simulated dxgi.dll hook");
-    EXPECT_EQ_U64(hookedTargets.read_asset - kFakeBase, 0x01358D90ull, "hooked read_asset RVA");
+    EXPECT_EQ_U64(hookedTargets.read_asset - kFakeBase, 0x012768F0ull, "hooked read_asset RVA");
     EXPECT_TRUE(hookedTargets.read_asset_already_hooked, "read_asset_already_hooked must be true");
     EXPECT_TRUE(hookedTargets.has_asset_cache, "has_asset_cache must remain true when dxgi hooked read_asset");
 
@@ -1088,7 +1089,7 @@ bool Test7_ConfigRoundtripAndClamping() {
 
 int main(int argc, char** argv) {
     if (argc < 2 || argv[1] == nullptr || argv[1][0] == '\0') {
-        std::fprintf(stderr, "Usage: %s <path_to_WinPixEventRuntime.dll> [--ci]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <path_to_WinPixEventRuntime.dll> [--ci|--skip-game-exe]\n", argv[0]);
         return 2;
     }
 

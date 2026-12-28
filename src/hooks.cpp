@@ -24,7 +24,7 @@
 namespace dtfl::hooks {
 namespace {
 
-// Exact verified Win64 x64 function signatures (dirttown.exe 0.2.0)
+// Exact verified Win64 x64 function signatures (dirttown.exe 0.2.0 d92831bb5c11, staging5)
 using FnGameOperatorNew    = void*(__fastcall*)(size_t size);
 using FnStdStringDtor      = void(__fastcall*)(void* str);
 using FnGameOperatorDelete = void(__fastcall*)(void* ptr);
@@ -669,7 +669,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
     log::Init(g_gameDir + L"\\dirttown_fast_load.log", g_config.verbose_log);
 
     log::Info(
-        "Dirt Town: Fast Load v1.0.1 starting (configCreated=%s, enabled=%s, packMmap=%s, "
+        "Dirt Town: Fast Load v1.0.2 starting (configCreated=%s, enabled=%s, packMmap=%s, "
         "assetCache=%s/%uMB, imageCache=%s/%uMB, dataStamp=%s, skipGpuDiag=%s, "
         "modPictures=%s, picPerItem=%s, picWidth=%u, picTicks=%u, skipPicAvatar=%s, verbose=%s)",
         createdConfig ? "yes" : "no",

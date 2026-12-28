@@ -6,7 +6,7 @@
 
 namespace dtfl {
 
-// MinGW GCC x64 libstdc++ SSO std::string layout (verified in dirttown.exe 0.2.0)
+// MinGW GCC x64 libstdc++ SSO std::string layout (verified in dirttown.exe 0.2.0 d92831bb5c11, staging5)
 struct LibstdcxxString {
     char* _M_p;
     size_t _M_len;
@@ -29,7 +29,7 @@ inline std::string_view ToStringView(const LibstdcxxString* s) noexcept {
     return std::string_view(s->_M_p, s->_M_len);
 }
 
-// Decoded RGBA image buffer returned by decode_image (0x003B1B20)
+// Decoded RGBA image buffer returned by decode_image (0x003C8B00)
 struct DecodedImage {
     int32_t width;
     int32_t height;
@@ -71,7 +71,7 @@ static_assert(sizeof(ModItemView) == 0x70, "ModItemView must be 0x70 bytes");
 static_assert(offsetof(ModItemView, item_id) == 0x00, "ModItemView::item_id offset mismatch");
 static_assert(offsetof(ModItemView, owner_mod_id) == 0x20, "ModItemView::owner_mod_id offset mismatch");
 
-// Mod registry view returned by get_mod_registry (0x004A8A50)
+// Mod registry view returned by get_mod_registry (0x004CC690)
 struct ModRegistryView {
     const ModEntryView* mods;  // +0x00
     size_t mod_count;          // +0x08
