@@ -39,7 +39,8 @@ bool ComputeItemVisualHash(
     uint64_t& outVisualHash,
     std::string* diagOut = nullptr);
 
-bool IsValidJpegFile(const std::wstring& path);
+// A bounded structural check for Dirt Town's 640x360 baseline previews, not a decoder.
+bool IsValidJpegFile(const std::wstring& path, uint64_t* digest = nullptr);
 
 std::string FormatModPictureFilename(std::string_view itemId, uint64_t modHash);
 
@@ -47,6 +48,7 @@ struct PicIndexEntry {
     std::string item_id;
     uint64_t visual_hash = 0;
     std::string cached_filename;
+    uint64_t jpeg_hash = 0;
 };
 
 class PicIndex {
@@ -56,7 +58,8 @@ public:
 
     const PicIndexEntry* Find(std::string_view itemId, uint64_t visualHash) const;
     bool HasFilename(std::string_view itemId, std::string_view cachedFilename) const;
-    bool Upsert(std::string_view itemId, uint64_t visualHash, std::string_view cachedFilename);
+    bool HasItem(const std::string& itemId) const;
+    bool Upsert(std::string_view itemId, uint64_t visualHash, std::string_view cachedFilename, uint64_t jpegHash);
     size_t Size() const noexcept;
 
 private:
@@ -65,7 +68,16 @@ private:
 
     std::vector<PicIndexEntry> entries_;
     std::unordered_map<std::string, size_t> lookup_;
-    std::unordered_set<std::string> byItemFile_;
+    std::unordered_map<std::string, size_t> fileRefs_;
+    std::unordered_set<std::string> knownItems_;
+};
+
+struct PicScanStats {
+    size_t manifests = 0;
+    size_t files_hashed = 0;
+    size_t shared_hits = 0;
+    uint64_t bytes_hashed = 0;
+    uint64_t bytes_saved = 0;
 };
 
 struct PicPrepassResult {
@@ -74,18 +86,30 @@ struct PicPrepassResult {
     size_t linked_from_cache = 0;
     size_t need_render = 0;
     size_t errors = 0;
+    size_t rejected_sources = 0;
+    size_t blocked_targets = 0;
+    PicScanStats scan{};
 };
+
+struct PictureWork {
+    enum class State { Blocked, Pending, Reused } state = State::Blocked;
+    uint64_t visual_hash = 0;
+    uint64_t jpeg_hash = 0;
+};
+using PicturePlan = std::unordered_map<std::string, PictureWork>;
 
 PicPrepassResult PrepassModPictures(
     const std::wstring& modPicturesDir,
     const std::vector<PicModItemInput>& items,
-    PicIndex& index,
-    std::unordered_map<std::string, uint64_t>* computedHashesOut = nullptr);
+    const PicIndex& index,
+    PicturePlan* plan = nullptr,
+    bool reuseOnly = false);
 
 size_t UpdatePicIndexAfterRender(
     const std::wstring& modPicturesDir,
     const std::vector<PicModItemInput>& items,
     PicIndex& index,
-    const std::unordered_map<std::string, uint64_t>* precomputedHashes = nullptr);
+    const PicturePlan* plan = nullptr,
+    PicScanStats* stats = nullptr);
 
 } // namespace dtfl

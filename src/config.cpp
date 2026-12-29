@@ -192,6 +192,12 @@ uint32_t NormalizePictureWidth(int64_t rawWidth) noexcept {
 
 ModPicturesMode ParseModPicturesMode(std::string_view val) {
     const std::string lower = ToLowerCopy(UnquoteString(val));
+    if (lower == "adaptive") {
+        return ModPicturesMode::Adaptive;
+    }
+    if (lower == "reuse") {
+        return ModPicturesMode::Reuse;
+    }
     if (lower == "skip") {
         return ModPicturesMode::Skip;
     }
@@ -253,6 +259,10 @@ const char* ModPicturesModeToString(ModPicturesMode mode) {
     switch (mode) {
         case ModPicturesMode::Fast:
             return "fast";
+        case ModPicturesMode::Adaptive:
+            return "adaptive";
+        case ModPicturesMode::Reuse:
+            return "reuse";
         case ModPicturesMode::Skip:
             return "skip";
         case ModPicturesMode::Vanilla:
@@ -332,6 +342,10 @@ Config ParseConfigToml(std::string_view text) {
             if (ParseBool(rawVal, bVal)) {
                 cfg.enable_data_stamp_cache = bVal;
             }
+        } else if (key == "full_stamp_validation") {
+            if (ParseBool(rawVal, bVal)) {
+                cfg.full_stamp_validation = bVal;
+            }
         } else if (key == "enable_skip_gpu_diagnostics") {
             if (ParseBool(rawVal, bVal)) {
                 cfg.enable_skip_gpu_diagnostics = bVal;
@@ -387,21 +401,27 @@ std::string SerializeDefaultConfigToml() {
         "# Cache data/ directory stamp between launches / Кэш хэша папки data между запусками\n"
         "enable_data_stamp_cache = true\n"
         "\n"
+        "# Optional: read the entire pack and tracked files on stamp checks (slower).\n"
+        "# Полная сверка архива и отслеживаемых файлов при проверке кэша (медленнее).\n"
+        "full_stamp_validation = false\n"
+        "\n"
         "# Skip expensive non-dump GPU ground diagnostics on site load / Пропуск диагностических проходов GPU\n"
         "enable_skip_gpu_diagnostics = true\n"
         "\n"
-        "# Mod pictures generation mode: \"fast\", \"skip\", or \"vanilla\"\n"
-        "# Режим генерации превью модов: \"fast\" (ускоренный), \"skip\" (пропустить), \"vanilla\" (как в игре)\n"
+        "# Previews: fast (default), adaptive (12+ pending: cap at 960 px / 20 ticks),\n"
+        "# reuse (cached only), skip (no work), vanilla (unmodified).\n"
+        "# Превью: fast — ускорение; adaptive — при 12+ новых до 960 пикс. и 20 тиков;\n"
+        "# reuse — только из кэша; skip — пропустить; vanilla — как в игре.\n"
         "mod_pictures_mode = \"fast\"\n"
         "\n"
         "# Reuse unchanged per-item mod preview images via hardlinks / Переиспользование неизменённых превью модов\n"
         "enable_pic_per_item_cache = true\n"
         "\n"
-        "# Preview render width in fast mode (640..2560, rounded to multiple of 32; 16:9 height)\n"
-        "# Ширина рендера превью в режиме fast (640..2560, кратно 32; высота 16:9)\n"
+        "# Fast / adaptive render width (640..2560, rounded to a multiple of 32; 16:9 height)\n"
+        "# Ширина рендера в fast / adaptive (640..2560, кратно 32; высота 16:9)\n"
         "picture_render_width = 1280\n"
         "\n"
-        "# Physics settle ticks per mod preview in fast mode (10..120) / Тики стабилизации физики для превью\n"
+        "# Physics settle ticks per preview in fast / adaptive (10..120) / Тики стабилизации физики для превью\n"
         "picture_settle_ticks = 25\n"
         "\n"
         "# Skip loading avatar skin mesh while rendering mod previews / Пропуск загрузки скина аватара в превью\n"

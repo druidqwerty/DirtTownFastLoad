@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -96,7 +97,20 @@ std::atomic<uint64_t> g_avatarTomlStripped{0};
 std::atomic<bool> g_loggedSkipModPictures{false};
 
 // Thread-local re-entrancy & scope guards
-thread_local int tl_inEnsureModPictures = 0;
+struct PicturePass {
+    PictureSettings settings;
+    size_t attempts = 0;
+    size_t succeeded = 0;
+};
+
+thread_local PicturePass* tl_picturePass = nullptr;
+struct ScopedPicturePass {
+    PicturePass* previous = tl_picturePass;
+    explicit ScopedPicturePass(PicturePass& pass) noexcept { tl_picturePass = &pass; }
+    ~ScopedPicturePass() noexcept { tl_picturePass = previous; }
+    ScopedPicturePass(const ScopedPicturePass&) = delete;
+    ScopedPicturePass& operator=(const ScopedPicturePass&) = delete;
+};
 thread_local int tl_inTakeModPicture = 0;
 thread_local int tl_inReadAsset = 0;
 thread_local int tl_inDecodeImage = 0;
@@ -208,21 +222,31 @@ std::string_view GetNormalizedDataRoot() {
         return {};
     }
 
+    auto normalized = NormalizeAssetKey(rootView);
+    while (!normalized.empty() && normalized.back() == '/') normalized.pop_back();
     AcquireSRWLockExclusive(&g_dataRootLock);
     if (!g_dataRootResolved.load(std::memory_order_relaxed)) {
-        g_dataRootNorm = NormalizeAssetKey(rootView);
-        while (!g_dataRootNorm.empty() && g_dataRootNorm.back() == '/') {
-            g_dataRootNorm.pop_back();
-        }
+        g_dataRootNorm.swap(normalized);
         g_dataRootResolved.store(true, std::memory_order_release);
-        log::Debug("Resolved data_root: %s", g_dataRootNorm.c_str());
     }
     ReleaseSRWLockExclusive(&g_dataRootLock);
+    log::Debug("Resolved data_root: %s", g_dataRootNorm.c_str());
     return g_dataRootNorm;
 }
 
 bool HasActivePack() noexcept {
     return g_getPackPtr != nullptr && g_getPackPtr() != nullptr;
+}
+
+// Cache insertion is optional even when a valid asset has already been loaded.
+// Never unwind an allocation failure into the game's non-MSVC call stack.
+template<typename Cache, typename... Args>
+void TryCache(Cache& cache, const Args&... args) {
+    try {
+        cache.Put(args...);
+    } catch (const std::bad_alloc&) {
+        // The engine owns the original result; discard only this cache insert.
+    }
 }
 
 // ============================================================================
@@ -257,14 +281,19 @@ bool __fastcall Hook_read_asset(const LibstdcxxString* path, LibstdcxxString* ou
         return g_origReadAsset(path, outBytes);
     }
 
+    const bool pictureOverride = tl_picturePass != nullptr;
+    const bool useCache = g_config.enable_asset_cache && HasActivePack();
+    if (!useCache && !pictureOverride) {
+        return g_origReadAsset(path, outBytes);
+    }
     const std::string normKey = NormalizeAssetKey(rawPath);
     const std::string_view dataRootNorm = GetNormalizedDataRoot();
-    const bool hasPack = HasActivePack();
-    const bool immutable = IsImmutableAssetPath(normKey, dataRootNorm, hasPack);
+    const bool packPath = IsImmutableAssetPath(normKey, dataRootNorm, true);
+    const bool immutable = useCache && packPath;
 
     auto fetchOriginalBytes = [&](std::string& origOut, bool& outBytesPopulated) -> bool {
         outBytesPopulated = false;
-        if (g_config.enable_asset_cache && immutable) {
+        if (immutable) {
             if (g_assetCache.Get(normKey, origOut)) {
                 return true;
             }
@@ -274,27 +303,26 @@ bool __fastcall Hook_read_asset(const LibstdcxxString* path, LibstdcxxString* ou
         }
         outBytesPopulated = true;
         const std::string_view fetched = ToStringView(outBytes);
-        origOut.assign(fetched.data(), fetched.size());
-        if (g_config.enable_asset_cache && immutable) {
-            g_assetCache.Put(normKey, fetched);
+        origOut.assign(fetched);
+        if (immutable) {
+            TryCache(g_assetCache, normKey, fetched);
         }
         return true;
     };
 
     // Picture-mode virtual overrides (strictly scoped to ensure_mod_pictures in Fast mode;
     // NEVER stored in g_assetCache so normal gameplay reads remain untouched).
-    if (tl_inEnsureModPictures > 0 && g_config.mod_pictures_mode == ModPicturesMode::Fast &&
-        (normKey == "avatar.toml" || IsImmutableAssetPath(normKey, dataRootNorm, true))) {
+    if (pictureOverride && (normKey == "avatar.toml" || packPath)) {
         const bool isPictureToml =
             normKey == "ui/picture.toml" || EndsWith(normKey, "/ui/picture.toml");
-        if (isPictureToml && g_config.picture_settle_ticks < 120) {
+        if (isPictureToml && tl_picturePass->settings.ticks < 120) {
             std::string orig;
             bool populated = false;
             if (!fetchOriginalBytes(orig, populated)) {
                 return false;
             }
             std::string patched;
-            if (PatchPictureTomlTicks(orig, g_config.picture_settle_ticks, patched) &&
+            if (PatchPictureTomlTicks(orig, tl_picturePass->settings.ticks, patched) &&
                 AssignGameString(outBytes, patched)) {
                 g_pictureTicksPatched.fetch_add(1, std::memory_order_relaxed);
                 return true;
@@ -344,17 +372,15 @@ bool __fastcall Hook_read_asset(const LibstdcxxString* path, LibstdcxxString* ou
     }
 
     // Normal immutable RAM LRU cache
-    if (g_config.enable_asset_cache && immutable) {
-        std::string cached;
-        if (g_assetCache.Get(normKey, cached)) {
-            if (AssignGameString(outBytes, cached)) {
-                return true;
-            }
+    if (immutable) {
+        const auto cached = g_assetCache.GetShared(normKey);
+        if (cached && AssignGameString(outBytes, *cached)) {
+            return true;
         }
 
         const bool ok = g_origReadAsset(path, outBytes);
         if (ok) {
-            g_assetCache.Put(normKey, ToStringView(outBytes));
+            TryCache(g_assetCache, normKey, ToStringView(outBytes));
         }
         return ok;
     }
@@ -370,41 +396,28 @@ DecodedImage* __fastcall Hook_decode_image(DecodedImage* outSret, const Libstdcx
     ScopedCounter guard(tl_inDecodeImage);
 
     const std::string_view rawPath = ToStringView(path);
-    if (rawPath.empty()) {
+    if (rawPath.empty() || !HasActivePack()) {
         return g_origDecodeImage(outSret, path);
     }
-
-    const std::string norm = NormalizeAssetKey(rawPath);
-    const std::string_view dataRootNorm = GetNormalizedDataRoot();
-    const bool hasPack = HasActivePack();
-
+    const std::string cacheKey = NormalizeAssetKey(rawPath);
     // Workshop replacements can preserve both size and timestamp. Let the
     // game and other mods resolve mutable or virtual images on every request.
-    if (!IsImmutableAssetPath(norm, dataRootNorm, hasPack)) {
+    if (!IsImmutableAssetPath(cacheKey, GetNormalizedDataRoot(), true)) {
         return g_origDecodeImage(outSret, path);
     }
-    const auto& cacheKey = norm;
 
-    int32_t w = 0;
-    int32_t h = 0;
-    std::vector<uint8_t> rgba;
-    if (g_imageCache.GetCopy(cacheKey, w, h, rgba) && !rgba.empty()) {
-        void* mem = g_gameOpNew(rgba.size());
-        if (mem != nullptr) {
-            std::memcpy(mem, rgba.data(), rgba.size());
-            outSret->width = w;
-            outSret->height = h;
-            outSret->data = static_cast<uint8_t*>(mem);
-            outSret->size = rgba.size();
-            outSret->capacity = rgba.size();
-            return outSret;
-        }
+    int32_t w = 0, h = 0;
+    uint8_t* pixels = nullptr;
+    size_t bytes = 0;
+    if (g_imageCache.GetIntoBuffer(cacheKey, w, h, pixels, bytes, g_gameOpNew)) {
+        *outSret = DecodedImage{w, h, pixels, bytes, bytes};
+        return outSret;
     }
 
     DecodedImage* res = g_origDecodeImage(outSret, path);
     if (res != nullptr && res->data != nullptr && res->size > 0 &&
         res->width > 0 && res->height > 0) {
-        g_imageCache.Put(cacheKey, res->width, res->height, res->data, res->size);
+        TryCache(g_imageCache, cacheKey, res->width, res->height, res->data, res->size);
     }
     return res;
 }
@@ -418,7 +431,7 @@ uint64_t __fastcall Hook_data_stamp_compute(const LibstdcxxString* dataRoot) {
 
     if (g_config.enable_data_stamp_cache && HasActivePack() && !g_gameDir.empty()) {
         cachePath = g_gameDir + L"\\fast_load_data_stamp.cache";
-        fpValid = ComputeStampFingerprint(g_gameDir, fp);
+        fpValid = ComputeStampFingerprint(g_gameDir, fp, g_config.full_stamp_validation);
         if (fpValid) {
             uint64_t cachedStamp = 0;
             if (LoadCachedDataStamp(cachePath, fp, cachedStamp)) {
@@ -435,7 +448,8 @@ uint64_t __fastcall Hook_data_stamp_compute(const LibstdcxxString* dataRoot) {
     const uint64_t stamp = g_origDataStampCompute(dataRoot);
     bool saved = false;
     StampFingerprint after{};
-    if (fpValid && !cachePath.empty() && ComputeStampFingerprint(g_gameDir, after) && after == fp) {
+    if (fpValid && !cachePath.empty() &&
+        ComputeStampFingerprint(g_gameDir, after, g_config.full_stamp_validation) && after == fp) {
         saved = SaveCachedDataStamp(cachePath, fp, stamp);
     }
     log::Info(
@@ -541,63 +555,81 @@ bool __fastcall Hook_ensure_mod_pictures(void* a1, void* a2, void* a3, void* a4)
         return g_origEnsureModPictures(a1, a2, a3, a4);
     }
 
-    ScopedCounter guard(tl_inEnsureModPictures);
+    const bool reuseOnly = g_config.mod_pictures_mode == ModPicturesMode::Reuse;
     const double t0 = NowMs();
 
     std::vector<PicModItemInput> items;
     std::wstring modPicturesDir;
     std::wstring indexPath;
     PicIndex picIndex;
-    std::unordered_map<std::string, uint64_t> precomputedHashes;
+    PicturePlan plan;
     PicPrepassResult prepass{};
     bool usedPerItemCache = false;
 
-    if (g_config.enable_pic_per_item_cache && g_getModRegistry && g_getUserDir) {
-        std::string userDirUtf8;
-        if (SafeReadGameString(g_getUserDir(), userDirUtf8, 4096) && !userDirUtf8.empty()) {
-            const std::wstring userDirW = TrimTrailingSlashesW(Utf8ToWide(userDirUtf8));
-            if (!userDirW.empty()) {
-                modPicturesDir = userDirW + L"\\mod-pictures";
-                indexPath = modPicturesDir + L"\\fast_load_pic_index.toml";
-                items = CollectModPictureItems();
-                if (!items.empty()) {
-                    picIndex.Load(indexPath);
-                    prepass = PrepassModPictures(modPicturesDir, items, picIndex, &precomputedHashes);
-                    usedPerItemCache = true;
+    // Never let a cache allocation failure change the number of calls to the engine.
+    try {
+        if (g_config.enable_pic_per_item_cache && g_getModRegistry && g_getUserDir) {
+            std::string userDir;
+            if (SafeReadGameString(g_getUserDir(), userDir, 4096) && !userDir.empty()) {
+                const auto root = TrimTrailingSlashesW(Utf8ToWide(userDir));
+                if (!root.empty()) {
+                    modPicturesDir = root + L"\\mod-pictures";
+                    indexPath = modPicturesDir + L"\\fast_load_pic_index.toml";
+                    items = CollectModPictureItems();
+                    if (!items.empty()) {
+                        picIndex.Load(indexPath);
+                        prepass = PrepassModPictures(modPicturesDir, items, picIndex, &plan, reuseOnly);
+                        usedPerItemCache = true;
+                    }
                 }
             }
         }
+    } catch (const std::bad_alloc&) {
+        log::Warn("Preview index unavailable: not enough memory; skipping cache maintenance.");
     }
 
-    const bool ret = g_origEnsureModPictures(a1, a2, a3, a4);
-
+    const double t1 = NowMs();
+    PicturePass pass{SelectPictureSettings(g_config, prepass.need_render)};
+    bool ret = false;
+    if (!reuseOnly) {
+        ScopedPicturePass scope(pass);
+        ret = g_origEnsureModPictures(a1, a2, a3, a4);
+    }
+    const double t2 = NowMs();
+    PicScanStats post{};
+    size_t indexed = 0;
     if (usedPerItemCache) {
-        const size_t indexed = UpdatePicIndexAfterRender(
-            modPicturesDir, items, picIndex, &precomputedHashes
-        );
-        if (indexed > 0) {
-            picIndex.SaveAtomic(indexPath);
+        try {
+            indexed = UpdatePicIndexAfterRender(modPicturesDir, items, picIndex, &plan, &post);
+            if (indexed && !picIndex.SaveAtomic(indexPath)) {
+                log::Warn("Preview index write failed; existing game pictures left in place.");
+            }
+        } catch (const std::bad_alloc&) {
+            log::Warn("Preview index update skipped: not enough memory.");
         }
     }
 
+    const double t3 = NowMs();
+    const auto& scan = prepass.scan;
     const CacheStats assetStats = g_assetCache.GetStats();
     const CacheStats imgStats = g_imageCache.GetStats();
+    // need_render is only an estimate: e.g. the game honors its own .try markers.
     log::Info(
-        "ensure_mod_pictures done in %.1f ms: total=%zu present=%zu linked=%zu rendered=%zu | "
+        "Previews %s %.1f ms (scan=%.1f game=%.1f index=%.1f): items=%zu present=%zu reused=%zu "
+        "pendingBeforeRender=%zu attempts=%zu succeeded=%zu indexed=%zu blocked=%zu rejected=%zu "
+        "scanErrors=%zu width=%u ticks=%u",
+        ModPicturesModeToString(g_config.mod_pictures_mode), t3 - t0, t1 - t0, t2 - t1, t3 - t2,
+        prepass.total_items, prepass.already_present, prepass.linked_from_cache, prepass.need_render,
+        pass.attempts, pass.succeeded, indexed, prepass.blocked_targets, prepass.rejected_sources,
+        prepass.errors, reuseOnly ? 0u : pass.settings.width, reuseOnly ? 0u : pass.settings.ticks);
+    log::Info(
+        "Preview I/O: manifests=%zu files=%zu sharedHits=%zu hashedBytes=%llu savedBytes=%llu | "
         "packMmap=%llu assetHits=%llu/%llu imgHits=%llu/%llu gpuDiagSkipped=%llu avatarSkipped=%llu",
-        NowMs() - t0,
-        prepass.total_items,
-        prepass.already_present,
-        prepass.linked_from_cache,
-        prepass.need_render,
-        static_cast<unsigned long long>(g_packMmapHits.load(std::memory_order_relaxed)),
-        static_cast<unsigned long long>(assetStats.hits),
-        static_cast<unsigned long long>(assetStats.hits + assetStats.misses),
-        static_cast<unsigned long long>(imgStats.hits),
-        static_cast<unsigned long long>(imgStats.hits + imgStats.misses),
-        static_cast<unsigned long long>(g_gpuDiagSkipped.load(std::memory_order_relaxed)),
-        static_cast<unsigned long long>(g_avatarSkipped.load(std::memory_order_relaxed))
-    );
+        scan.manifests + post.manifests, scan.files_hashed + post.files_hashed,
+        scan.shared_hits + post.shared_hits, scan.bytes_hashed + post.bytes_hashed,
+        scan.bytes_saved + post.bytes_saved, g_packMmapHits.load(std::memory_order_relaxed),
+        assetStats.hits, assetStats.hits + assetStats.misses, imgStats.hits, imgStats.hits + imgStats.misses,
+        g_gpuDiagSkipped.load(std::memory_order_relaxed), g_avatarSkipped.load(std::memory_order_relaxed));
 
     return ret;
 }
@@ -612,7 +644,12 @@ bool __fastcall Hook_take_mod_picture(
     float a7
 ) {
     ScopedCounter guard(tl_inTakeModPicture);
-    return g_origTakeModPicture(a1, a2, a3, a4, a5, outWidth, a7);
+    const bool ok = g_origTakeModPicture(a1, a2, a3, a4, a5, outWidth, a7);
+    if (tl_picturePass) {
+        ++tl_picturePass->attempts;
+        if (ok) ++tl_picturePass->succeeded;
+    }
+    return ok;
 }
 
 void* __fastcall Hook_backdrop_build(
@@ -627,13 +664,11 @@ void* __fastcall Hook_backdrop_build(
     void* a9,
     uint64_t a10
 ) {
-    if (tl_inEnsureModPictures > 0 &&
-        tl_inTakeModPicture > 0 &&
-        g_config.mod_pictures_mode == ModPicturesMode::Fast &&
+    if (tl_picturePass && tl_inTakeModPicture > 0 &&
         width == 2560 &&
         height == 1440 &&
-        g_config.picture_render_width < 2560) {
-        width = static_cast<int32_t>(g_config.picture_render_width);
+        tl_picturePass->settings.width < 2560) {
+        width = static_cast<int32_t>(tl_picturePass->settings.width);
         height = (width * 9) / 16;
         g_backdropResScaled.fetch_add(1, std::memory_order_relaxed);
     }
@@ -641,9 +676,7 @@ void* __fastcall Hook_backdrop_build(
 }
 
 bool __fastcall Hook_load_skin_mesh(const LibstdcxxString* path, void* outMesh) {
-    if (tl_inEnsureModPictures > 0 &&
-        tl_inTakeModPicture > 0 &&
-        g_config.mod_pictures_mode == ModPicturesMode::Fast &&
+    if (tl_picturePass && tl_inTakeModPicture > 0 &&
         g_config.skip_picture_avatar) {
         g_avatarSkipped.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -669,7 +702,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
     log::Init(g_gameDir + L"\\dirttown_fast_load.log", g_config.verbose_log);
 
     log::Info(
-        "Dirt Town: Fast Load v1.0.2 starting (configCreated=%s, enabled=%s, packMmap=%s, "
+        "Dirt Town: Fast Load v" DTFL_VERSION " starting (configCreated=%s, enabled=%s, packMmap=%s, "
         "assetCache=%s/%uMB, imageCache=%s/%uMB, dataStamp=%s, skipGpuDiag=%s, "
         "modPictures=%s, picPerItem=%s, picWidth=%u, picTicks=%u, skipPicAvatar=%s, verbose=%s)",
         createdConfig ? "yes" : "no",
@@ -679,7 +712,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
         static_cast<unsigned int>(g_config.asset_cache_mb),
         g_config.enable_image_cache ? "true" : "false",
         static_cast<unsigned int>(g_config.image_cache_mb),
-        g_config.enable_data_stamp_cache ? "true" : "false",
+        !g_config.enable_data_stamp_cache ? "off" : (g_config.full_stamp_validation ? "full" : "quick"),
         g_config.enable_skip_gpu_diagnostics ? "true" : "false",
         ModPicturesModeToString(g_config.mod_pictures_mode),
         g_config.enable_pic_per_item_cache ? "true" : "false",
@@ -826,7 +859,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
     // Hook read_asset whenever asset_cache is enabled OR mod_pictures Fast mode needs TOML overrides
     const bool needReadAssetHook =
         g_targets.has_asset_cache &&
-        (g_config.enable_asset_cache || g_config.mod_pictures_mode == ModPicturesMode::Fast);
+        (g_config.enable_asset_cache || RendersFastPictures(g_config.mod_pictures_mode));
     if (needReadAssetHook) {
         installHook(
             "read_asset",
@@ -876,7 +909,7 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
             reinterpret_cast<void*>(&Hook_ensure_mod_pictures),
             reinterpret_cast<void**>(&g_origEnsureModPictures)
         );
-        if (g_config.mod_pictures_mode == ModPicturesMode::Fast) {
+        if (RendersFastPictures(g_config.mod_pictures_mode)) {
             if (g_targets.take_mod_picture != 0) {
                 installHook(
                     "take_mod_picture",
@@ -907,7 +940,8 @@ BOOL CALLBACK InitOnceCallback(PINIT_ONCE /*initOnce*/, PVOID /*param*/, PVOID* 
     if (hooksInstalled > 0) {
         const MH_STATUS mhEn = MH_EnableHook(MH_ALL_HOOKS);
         if (mhEn != MH_OK) {
-            log::Error("MH_EnableHook(MH_ALL_HOOKS) failed: %s", MH_StatusToString(mhEn));
+            log::Error("MH_EnableHook failed: %s; activation could be partial.", MH_StatusToString(mhEn));
+            return TRUE;
         }
     }
 

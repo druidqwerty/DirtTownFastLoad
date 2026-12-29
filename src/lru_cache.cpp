@@ -1,6 +1,7 @@
 #include "lru_cache.h"
 
 #include <cstring>
+#include <utility>
 
 namespace dtfl {
 
@@ -53,6 +54,18 @@ struct SharedLockGuard {
     SharedLockGuard(const SharedLockGuard&) = delete;
     SharedLockGuard& operator=(const SharedLockGuard&) = delete;
 };
+
+// Called under the exclusive lock after a miss. Publish both indices or neither.
+template<class List, class Map>
+void InsertLocked(List& lru, Map& index, typename List::value_type entry) {
+    lru.push_front(std::move(entry));
+    try {
+        index.emplace(lru.front().key, lru.begin());
+    } catch (...) {
+        lru.pop_front();
+        throw;
+    }
+}
 
 } // namespace
 
@@ -196,17 +209,23 @@ void AssetLruCache::SetMaxBytes(size_t maxBytes) {
     EvictIfNeededLocked();
 }
 
-bool AssetLruCache::Get(const std::string& key, std::string& outBytes) {
+std::shared_ptr<const std::string> AssetLruCache::GetShared(const std::string& key) {
     ExclusiveLockGuard guard(lock_);
     auto it = map_.find(key);
     if (it == map_.end()) {
         ++stats_.misses;
-        return false;
+        return {};
     }
 
     lru_.splice(lru_.begin(), lru_, it->second);
-    outBytes = it->second->data;
     ++stats_.hits;
+    return it->second->data;
+}
+
+bool AssetLruCache::Get(const std::string& key, std::string& outBytes) {
+    auto data = GetShared(key);
+    if (!data) return false;
+    outBytes = *data;
     return true;
 }
 
@@ -215,7 +234,7 @@ void AssetLruCache::Put(const std::string& key, std::string_view bytes) {
     auto it = map_.find(key);
     if (bytes.empty() || bytes.size() > maxBytes_ / 4) {
         if (it != map_.end()) {
-            stats_.currentBytes -= it->second->data.size();
+            stats_.currentBytes -= it->second->data->size();
             lru_.erase(it->second);
             map_.erase(it);
             stats_.entryCount = lru_.size();
@@ -224,21 +243,15 @@ void AssetLruCache::Put(const std::string& key, std::string_view bytes) {
         return;
     }
 
+    auto data = std::make_shared<const std::string>(bytes);
     if (it != map_.end()) {
-        std::string replacement(bytes);
-        stats_.currentBytes -= it->second->data.size();
-        it->second->data.swap(replacement);
-        stats_.currentBytes += it->second->data.size();
+        stats_.currentBytes -= it->second->data->size();
+        it->second->data.swap(data);
         lru_.splice(lru_.begin(), lru_, it->second);
-        ++stats_.inserts;
-        EvictIfNeededLocked();
-        return;
+    } else {
+        InsertLocked(lru_, map_, Entry{key, std::move(data)});
     }
-
-    lru_.push_front(Entry{key, std::string(bytes.data(), bytes.size())});
-    map_.emplace(lru_.front().key, lru_.begin());
     stats_.currentBytes += bytes.size();
-    stats_.entryCount = static_cast<uint64_t>(lru_.size());
     ++stats_.inserts;
     EvictIfNeededLocked();
 }
@@ -259,7 +272,7 @@ CacheStats AssetLruCache::GetStats() const {
 void AssetLruCache::EvictIfNeededLocked() {
     while (stats_.currentBytes > maxBytes_ && !lru_.empty()) {
         const auto& victim = lru_.back();
-        stats_.currentBytes -= victim.data.size();
+        stats_.currentBytes -= victim.data->size();
         map_.erase(victim.key);
         lru_.pop_back();
         ++stats_.evictions;
@@ -286,23 +299,29 @@ void ImageLruCache::SetMaxBytes(size_t maxBytes) {
     EvictIfNeededLocked();
 }
 
+std::shared_ptr<const ImageLruCache::Image> ImageLruCache::GetShared(const std::string& key) {
+    ExclusiveLockGuard guard(lock_);
+    auto it = map_.find(key);
+    if (it == map_.end()) {
+        ++stats_.misses;
+        return {};
+    }
+
+    lru_.splice(lru_.begin(), lru_, it->second);
+    ++stats_.hits;
+    return it->second->data;
+}
+
 bool ImageLruCache::GetCopy(
     const std::string& key,
     int32_t& outW,
     int32_t& outH,
     std::vector<uint8_t>& outRgba) {
-    ExclusiveLockGuard guard(lock_);
-    auto it = map_.find(key);
-    if (it == map_.end()) {
-        ++stats_.misses;
-        return false;
-    }
-
-    lru_.splice(lru_.begin(), lru_, it->second);
-    outW = it->second->width;
-    outH = it->second->height;
-    outRgba = it->second->rgba;
-    ++stats_.hits;
+    auto image = GetShared(key);
+    if (!image) return false;
+    outRgba = image->rgba;
+    outW = image->width;
+    outH = image->height;
     return true;
 }
 
@@ -317,23 +336,21 @@ bool ImageLruCache::GetIntoBuffer(
         return false;
     }
 
-    int32_t w = 0;
-    int32_t h = 0;
-    std::vector<uint8_t> localRgba;
-    if (!GetCopy(key, w, h, localRgba) || localRgba.empty()) {
-        return false;
-    }
+    // The allocator may re-enter the cache and even clear it.
+    auto image = GetShared(key);
+    if (!image) return false;
 
-    void* mem = allocFn(localRgba.size());
+    const auto& pixels = image->rgba;
+    void* mem = allocFn(pixels.size());
     if (!mem) {
         return false;
     }
 
-    std::memcpy(mem, localRgba.data(), localRgba.size());
-    outW = w;
-    outH = h;
+    std::memcpy(mem, pixels.data(), pixels.size());
+    outW = image->width;
+    outH = image->height;
     outPtr = static_cast<uint8_t*>(mem);
-    outSize = localRgba.size();
+    outSize = pixels.size();
     return true;
 }
 
@@ -348,7 +365,7 @@ void ImageLruCache::Put(
     if (w <= 0 || h <= 0 || !rgba || byteSize > maxBytes_ / 4 ||
         static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4 != byteSize) {
         if (it != map_.end()) {
-            stats_.currentBytes -= it->second->rgba.size();
+            stats_.currentBytes -= it->second->data->rgba.size();
             lru_.erase(it->second);
             map_.erase(it);
             stats_.entryCount = lru_.size();
@@ -357,29 +374,15 @@ void ImageLruCache::Put(
         return;
     }
 
+    auto image = std::make_shared<const Image>(w, h, rgba, byteSize);
     if (it != map_.end()) {
-        std::vector<uint8_t> replacement(rgba, rgba + byteSize);
-        stats_.currentBytes -= it->second->rgba.size();
-        it->second->width = w;
-        it->second->height = h;
-        it->second->rgba.swap(replacement);
-        stats_.currentBytes += it->second->rgba.size();
+        stats_.currentBytes -= it->second->data->rgba.size();
+        it->second->data.swap(image);
         lru_.splice(lru_.begin(), lru_, it->second);
-        ++stats_.inserts;
-        EvictIfNeededLocked();
-        return;
+    } else {
+        InsertLocked(lru_, map_, Entry{key, std::move(image)});
     }
-
-    Entry entry;
-    entry.key = key;
-    entry.width = w;
-    entry.height = h;
-    entry.rgba.assign(rgba, rgba + byteSize);
-
-    lru_.push_front(std::move(entry));
-    map_.emplace(lru_.front().key, lru_.begin());
     stats_.currentBytes += byteSize;
-    stats_.entryCount = static_cast<uint64_t>(lru_.size());
     ++stats_.inserts;
     EvictIfNeededLocked();
 }
@@ -400,7 +403,7 @@ CacheStats ImageLruCache::GetStats() const {
 void ImageLruCache::EvictIfNeededLocked() {
     while (stats_.currentBytes > maxBytes_ && !lru_.empty()) {
         const auto& victim = lru_.back();
-        stats_.currentBytes -= victim.rgba.size();
+        stats_.currentBytes -= victim.data->rgba.size();
         map_.erase(victim.key);
         lru_.pop_back();
         ++stats_.evictions;

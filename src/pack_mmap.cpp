@@ -216,7 +216,18 @@ bool PackMmap::MatchesPath(std::string_view requestedPath) const noexcept {
     if (!normalizedPath_.empty() && NormalizedEquals(requestedPath, normalizedPath_)) {
         return true;
     }
-    return NormalizedEquals(requestedPath, "data.pack");
+    if (!NormalizedEquals(requestedPath, "data.pack")) return false;
+
+    // A launcher can set the working directory to a different installation.
+    // Resolve only the relative fallback; the game's normal absolute path
+    // remains allocation-free and doesn't need a filesystem query.
+    wchar_t full[2048]{};
+    const DWORD n = GetFullPathNameW(L"data.pack", ARRAYSIZE(full), full, nullptr);
+    if (!n || n >= ARRAYSIZE(full)) return false;
+    char utf8[8192]{};
+    const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, static_cast<int>(n),
+                                          utf8, sizeof(utf8), nullptr, nullptr);
+    return bytes > 0 && NormalizedEquals({utf8, static_cast<size_t>(bytes)}, normalizedPath_);
 }
 
 bool PackMmap::ReadDecrypted(uint64_t offset, void* dst, size_t len) const noexcept {

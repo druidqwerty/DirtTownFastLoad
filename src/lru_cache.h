@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -42,6 +43,8 @@ public:
     AssetLruCache& operator=(const AssetLruCache&) = delete;
 
     void SetMaxBytes(size_t maxBytes);
+    // A snapshot survives eviction; only resident payloads count toward maxBytes.
+    std::shared_ptr<const std::string> GetShared(const std::string& key);
     bool Get(const std::string& key, std::string& outBytes);
     void Put(const std::string& key, std::string_view bytes);
     void Clear();
@@ -50,7 +53,7 @@ public:
 private:
     struct Entry {
         std::string key;
-        std::string data;
+        std::shared_ptr<const std::string> data;
     };
 
     void EvictIfNeededLocked();
@@ -92,12 +95,19 @@ public:
     CacheStats GetStats() const;
 
 private:
-    struct Entry {
-        std::string key;
-        int32_t width = 0;
-        int32_t height = 0;
+    struct Image {
+        Image(int32_t w, int32_t h, const uint8_t* pixels, size_t size)
+            : width(w), height(h), rgba(pixels, pixels + size) {}
+        int32_t width;
+        int32_t height;
         std::vector<uint8_t> rgba;
     };
+    struct Entry {
+        std::string key;
+        std::shared_ptr<const Image> data;
+    };
+
+    std::shared_ptr<const Image> GetShared(const std::string& key);
 
     void EvictIfNeededLocked();
 

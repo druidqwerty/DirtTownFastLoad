@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(dirttown_fast_load LANGUAGES C CXX)
+project(dirttown_fast_load VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,33 +58,31 @@ if(MSVC)
 endif()
 target_link_libraries(WinPixEventRuntime PRIVATE minhook)
 
-# Offline unit + PE/AOB verification test suite
-add_executable(test_fast_load
-    tests/test_fast_load.cpp
-    src/logger.cpp
-    src/config.cpp
-    src/aob.cpp
-    src/pack_mmap.cpp
-    src/lru_cache.cpp
-    src/stamp_cache.cpp
-    src/pic_cache.cpp
-)
-target_include_directories(test_fast_load PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-target_compile_definitions(test_fast_load PRIVATE
-    WIN32_LEAN_AND_MEAN
-    NOMINMAX
-    UNICODE
-    _UNICODE
-)
-if(MSVC)
-    target_compile_options(test_fast_load PRIVATE /W4 /WX /utf-8 /Brepro)
-    target_link_options(test_fast_load PRIVATE /Brepro)
-endif()
+target_compile_definitions(WinPixEventRuntime PRIVATE DTFL_VERSION="${PROJECT_VERSION}")
 
+# Separate executables keep the failing allocator and test doubles out of the DLL.
 enable_testing()
-add_test(
-    NAME test_fast_load
-    COMMAND test_fast_load $<TARGET_FILE:WinPixEventRuntime>
-)
+function(dtfl_test name)
+    add_executable(${name} tests/${name}.cpp ${ARGN})
+    target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(${name} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE DTFL_VERSION="${PROJECT_VERSION}")
+    if(MSVC)
+        target_compile_options(${name} PRIVATE /W4 /WX /utf-8 /Brepro)
+        target_link_options(${name} PRIVATE /Brepro)
+    endif()
+    if(name STREQUAL "test_fast_load")
+        add_dependencies(${name} WinPixEventRuntime)
+        add_test(NAME ${name} COMMAND ${name} $<TARGET_FILE:WinPixEventRuntime>)
+    else()
+        add_test(NAME ${name} COMMAND ${name})
+    endif()
+    set_tests_properties(${name} PROPERTIES TIMEOUT 90)
+endfunction()
+
+dtfl_test(test_fast_load src/logger.cpp src/config.cpp src/aob.cpp src/pack_mmap.cpp
+          src/lru_cache.cpp src/stamp_cache.cpp src/pic_cache.cpp)
+dtfl_test(test_lru_snapshots src/lru_cache.cpp)
+dtfl_test(test_stamp_full src/stamp_cache.cpp src/pic_cache.cpp)
+dtfl_test(test_picture_pipeline src/logger.cpp src/config.cpp src/aob.cpp src/pack_mmap.cpp
+          src/lru_cache.cpp src/stamp_cache.cpp src/pic_cache.cpp)
+target_link_libraries(test_picture_pipeline PRIVATE minhook)

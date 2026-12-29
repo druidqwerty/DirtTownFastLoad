@@ -1,10 +1,13 @@
 #include "pic_cache.h"
+#include "preview_jpeg.h"
+#include "content_digest.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include <utility>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -20,6 +23,28 @@ namespace dtfl {
 namespace {
 
 constexpr uint64_t kMaxSmallTomlBytes = 16ull * 1024ull * 1024ull;
+constexpr char kIndexHeader[] = "# Dirt Town Fast Load picture cache index v2\n";
+constexpr char kIndexTrailer[] = "# checksum = ";
+
+struct ReadHandle {
+    HANDLE file;
+    explicit ReadHandle(const std::wstring& path) noexcept : file(CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {}
+    ~ReadHandle() { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); }
+    ReadHandle(const ReadHandle&) = delete;
+    ReadHandle& operator=(const ReadHandle&) = delete;
+
+    bool Stat(BY_HANDLE_FILE_INFORMATION& info) const noexcept {
+        return file != INVALID_HANDLE_VALUE && GetFileType(file) == FILE_TYPE_DISK &&
+               GetFileInformationByHandle(file, &info) &&
+               (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
+    }
+};
+
+uint64_t FileBytes(const BY_HANDLE_FILE_INFORMATION& info) noexcept {
+    return (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+}
 
 inline char AsciiLower(char c) noexcept {
     if (c >= 'A' && c <= 'Z') {
@@ -119,49 +144,25 @@ bool RegularFileExistsW(const std::wstring& path) noexcept {
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
         return false;
     }
-    return (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    return (fad.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
 }
 
 bool ReadFileToString(const std::wstring& path, std::string& out, uint64_t maxBytes) {
     out.clear();
-    HANDLE hFile = CreateFileW(
-        path.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    LARGE_INTEGER li{};
-    if (!GetFileSizeEx(hFile, &li) ||
-        li.QuadPart < 0 ||
-        static_cast<uint64_t>(li.QuadPart) > maxBytes) {
-        CloseHandle(hFile);
-        return false;
-    }
-
-    const size_t total = static_cast<size_t>(li.QuadPart);
-    out.resize(total);
+    const ReadHandle input(path);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!input.Stat(info) || FileBytes(info) > maxBytes) return false;
+    out.resize(static_cast<size_t>(FileBytes(info)));
     size_t offset = 0;
-    while (offset < total) {
-        const size_t rem = total - offset;
-        const DWORD toRead = rem > (16u * 1024u * 1024u)
-            ? static_cast<DWORD>(16u * 1024u * 1024u)
-            : static_cast<DWORD>(rem);
+    while (offset < out.size()) {
         DWORD got = 0;
-        if (!ReadFile(hFile, out.data() + offset, toRead, &got, nullptr) || got == 0) {
-            CloseHandle(hFile);
+        const DWORD request = static_cast<DWORD>((std::min)(out.size() - offset, size_t{1} << 20));
+        if (!ReadFile(input.file, out.data() + offset, request, &got, nullptr) || got == 0) {
             out.clear();
             return false;
         }
-        offset += static_cast<size_t>(got);
+        offset += got;
     }
-
-    CloseHandle(hFile);
     return true;
 }
 
@@ -504,43 +505,71 @@ std::string ParentDirOfNormalizedRel(std::string_view relPath) {
     return std::string(relPath.substr(0, slash));
 }
 
-bool StreamHashFile(const std::wstring& path, uint64_t& hash, uint64_t& outSize) {
-    HANDLE hFile = CreateFileW(
-        path.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return false;
-    }
+struct FileDigest {
+    uint64_t bytes = 0;
+    uint64_t hash = 0;
+    uint64_t fileId = 0;
+    DWORD volume = 0;
+    LONGLONG changeTime = 0;
+};
 
-    LARGE_INTEGER li{};
-    if (!GetFileSizeEx(hFile, &li) || li.QuadPart < 0) {
-        CloseHandle(hFile);
-        return false;
-    }
-    outSize = static_cast<uint64_t>(li.QuadPart);
-    hash = ComputeFnv1a64(&outSize, sizeof(outSize), hash);
+using Manifest = std::unordered_map<std::string, std::string>;
 
-    std::vector<uint8_t> buf(65536u);
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) {
-            CloseHandle(hFile);
-            return false;
+// Per-pass only: never share a path cache across launches or mod refreshes.
+// Store digests, not meshes. Reopen and compare the identity and change time;
+// a timestamp restored by a pack updater is not proof that a file is unchanged.
+struct VisualScan {
+    PicScanStats stats{};
+    std::unordered_map<std::wstring, FileDigest> files;
+    std::vector<uint8_t> scratch;
+    std::wstring manifestDir;
+    Manifest manifest;
+
+    bool Resolve(const std::wstring& modDir, std::string_view itemId, std::string& outRelFile);
+    bool Compute(const std::wstring& modDir, std::string_view itemId, uint64_t& hash,
+                 std::string* diagOut = nullptr);
+
+    bool Digest(const std::wstring& path, FileDigest& result) {
+        const ReadHandle file(path);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!file.Stat(info)) return false;
+        result.bytes = FileBytes(info);
+        result.volume = info.dwVolumeSerialNumber;
+        result.fileId = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        FILE_BASIC_INFO basic{};
+        const bool canReuse = result.fileId && GetFileInformationByHandleEx(
+            file.file, FileBasicInfo, &basic, sizeof(basic)) && basic.ChangeTime.QuadPart != 0;
+        if (canReuse) {
+            result.changeTime = basic.ChangeTime.QuadPart;
+            const auto it = files.find(path);
+            if (it != files.end()) {
+                const auto& old = it->second;
+                if (old.volume == result.volume && old.fileId == result.fileId &&
+                    old.changeTime == result.changeTime && old.bytes == result.bytes) {
+                    result.hash = old.hash;
+                    ++stats.shared_hits;
+                    stats.bytes_saved += result.bytes;
+                    return true;
+                }
+            }
         }
-        if (got == 0) {
-            break;
+        if (scratch.empty()) scratch.resize(256 * 1024);
+        uint64_t remaining = result.bytes;
+        ContentDigest digest;
+        while (remaining) {
+            DWORD got = 0;
+            const auto chunk = static_cast<DWORD>((std::min)(remaining, static_cast<uint64_t>(scratch.size())));
+            if (!ReadFile(file.file, scratch.data(), chunk, &got, nullptr) || !got) return false;
+            digest.Update(scratch.data(), got);
+            remaining -= got;
         }
-        hash = ComputeFnv1a64(buf.data(), static_cast<size_t>(got), hash);
+        result.hash = digest.Finish();
+        ++stats.files_hashed;
+        stats.bytes_hashed += result.bytes;
+        if (canReuse && files.size() < 16384 && path.size() <= 1024) files[path] = result;
+        return true;
     }
-
-    CloseHandle(hFile);
-    return true;
-}
+};
 
 void HashTaggedField(uint64_t& hash, std::string_view value) noexcept {
     const uint64_t len = static_cast<uint64_t>(value.size());
@@ -779,30 +808,20 @@ bool StripAvatarTomlForPicture(std::string_view inputToml, std::string& outToml)
     return strippedAny;
 }
 
-bool ResolveModItemFileFromModToml(
-    const std::wstring& modDir,
-    std::string_view itemId,
-    std::string& outRelFile) {
-    outRelFile.clear();
-    if (modDir.empty() || itemId.empty()) {
-        return false;
-    }
+namespace {
 
+bool ReadManifest(const std::wstring& modDir, Manifest& entries) {
     std::string tomlText;
     if (!ReadFileToString(JoinPathAsciiW(modDir, "mod.toml"), tomlText, kMaxSmallTomlBytes)) {
         return false;
     }
-
     bool inItemSection = false;
-    std::string curId;
-    std::string curFile;
-
-    auto flushCurrentItem = [&]() -> bool {
-        if (inItemSection && curId == itemId && !curFile.empty()) {
-            outRelFile = curFile;
-            return true;
-        }
-        return false;
+    std::string curId, curFile;
+    auto flushCurrentItem = [&]() {
+        if (!inItemSection || !ValidItemId(curId)) return;
+        // No guessing when two items claim the same id.
+        const auto inserted = entries.emplace(curId, curFile);
+        if (!inserted.second) inserted.first->second.clear();
     };
 
     size_t pos = 0;
@@ -834,9 +853,8 @@ bool ResolveModItemFileFromModToml(
         std::string_view sectionName;
         bool isArrayTable = false;
         if (ParseTomlSectionHeader(trimmed, sectionName, isArrayTable)) {
-            if (flushCurrentItem()) {
-                return true;
-            }
+            flushCurrentItem();
+            if (entries.size() > 16384) return false;
             inItemSection = (isArrayTable && sectionName == "item");
             curId.clear();
             curFile.clear();
@@ -855,16 +873,28 @@ bool ResolveModItemFileFromModToml(
             } else if (key == "file") {
                 ParseTomlQuotedValue(val, curFile);
             }
-            if (flushCurrentItem()) {
-                return true;
-            }
         }
     }
-
-    return flushCurrentItem();
+    flushCurrentItem();
+    return entries.size() <= 16384;
 }
 
-bool ComputeItemVisualHash(
+bool VisualScan::Resolve(const std::wstring& modDir, std::string_view itemId, std::string& outRelFile) {
+    outRelFile.clear();
+    if (modDir.empty() || !ValidItemId(itemId)) return false;
+    if (manifestDir != modDir) {
+        manifestDir = modDir;
+        manifest.clear();
+        ++stats.manifests;
+        if (!ReadManifest(modDir, manifest)) manifest.clear();
+    }
+    const auto it = manifest.find(std::string(itemId));
+    if (it == manifest.end() || it->second.empty()) return false;
+    outRelFile = it->second;
+    return true;
+}
+
+bool VisualScan::Compute(
     const std::wstring& modDir,
     std::string_view itemId,
     uint64_t& outVisualHash,
@@ -878,15 +908,15 @@ bool ComputeItemVisualHash(
     }
 
     std::string relFileRaw;
-    if (!ResolveModItemFileFromModToml(modDir, itemId, relFileRaw)) {
+    if (!Resolve(modDir, itemId, relFileRaw)) {
         if (diagOut) {
             *diagOut = "item not found in mod.toml";
         }
         return false;
     }
 
-    if (relFileRaw.empty() ||
-        relFileRaw.find(':') != std::string::npos ||
+    if (relFileRaw.empty() || relFileRaw.size() > 4096 ||
+        relFileRaw.find('\0') != std::string::npos || relFileRaw.find(':') != std::string::npos ||
         IsSlash(relFileRaw.front()) ||
         HasDotDotSegment(relFileRaw)) {
         if (diagOut) {
@@ -912,13 +942,17 @@ bool ComputeItemVisualHash(
         std::string contents;
     };
 
-    std::unordered_map<std::string, std::wstring> discoveredDeps;
+    struct Dependency {
+        std::wstring path;
+        FileDigest digest{};
+    };
+    std::unordered_map<std::string, Dependency> discoveredDeps;
     std::unordered_set<std::string> scannedTomls;
     std::vector<PendingToml> queue;
 
     scannedTomls.insert(normRootRel);
-    queue.push_back(PendingToml{exactRootRel, rootTomlBytes});
     size_t tomlBytes = rootTomlBytes.size();
+    queue.push_back(PendingToml{exactRootRel, std::move(rootTomlBytes)});
 
     for (size_t qi = 0; qi < queue.size(); ++qi) {
         const std::string curParent = ParentDirOfNormalizedRel(queue[qi].relPath);
@@ -927,18 +961,15 @@ bool ComputeItemVisualHash(
         ExtractTomlStringLiterals(queue[qi].contents, literals);
 
         for (const std::string& rawLit : literals) {
-            if (rawLit.empty() ||
-                rawLit.find(':') != std::string::npos ||
-                IsSlash(rawLit.front()) ||
-                HasDotDotSegment(rawLit) ||
-                !HasVisualExtension(rawLit)) {
-                continue;
-            }
-
+            if (!HasVisualExtension(rawLit)) continue;
+            // Missing/unsafe visual dependencies can't establish equivalence.
+            // Do not silently hash a partial graph, even when two revisions
+            // refer to the same absent path.
+            if (rawLit.size() > 4096 || rawLit.find(':') != std::string::npos ||
+                rawLit.find('\0') != std::string::npos || IsSlash(rawLit.front()) ||
+                HasDotDotSegment(rawLit)) return false;
             const std::string cleanLit = NormalizeRelPath(rawLit, false);
-            if (cleanLit.empty() || HasDotDotSegment(cleanLit)) {
-                continue;
-            }
+            if (cleanLit.empty() || HasDotDotSegment(cleanLit)) return false;
 
             std::string chosenRel;
             std::wstring chosenFull;
@@ -960,12 +991,13 @@ bool ComputeItemVisualHash(
             }
 
             if (chosenFull.empty()) {
-                continue;
+                if (diagOut) *diagOut = "unresolved visual dependency: " + cleanLit;
+                return false;
             }
 
             const std::string normChosen = NormalizeRelPath(chosenRel, true);
             if (normChosen != normRootRel && discoveredDeps.find(normChosen) == discoveredDeps.end()) {
-                discoveredDeps.emplace(normChosen, chosenFull);
+                discoveredDeps.emplace(normChosen, Dependency{std::move(chosenFull)});
             }
 
             // A partial graph cannot prove reuse. Bound the whole traversal,
@@ -974,9 +1006,13 @@ bool ComputeItemVisualHash(
             if (EndsWithTomlCaseInsensitive(normChosen) && scannedTomls.insert(normChosen).second) {
                 std::string nestedBytes;
                 if (queue.size() >= 256 ||
-                    !ReadFileToString(chosenFull, nestedBytes, kMaxSmallTomlBytes - tomlBytes)) {
+                    !ReadFileToString(discoveredDeps.at(normChosen).path, nestedBytes, kMaxSmallTomlBytes - tomlBytes)) {
                     return false;
                 }
+                // Hash exactly the nested TOML that supplied its own dependencies.
+                auto& digest = discoveredDeps.at(normChosen).digest;
+                digest.bytes = nestedBytes.size();
+                digest.hash = ComputeFnv1a64(nestedBytes.data(), nestedBytes.size());
                 tomlBytes += nestedBytes.size();
                 queue.push_back(PendingToml{chosenRel, std::move(nestedBytes)});
             }
@@ -984,10 +1020,10 @@ bool ComputeItemVisualHash(
     }
 
     uint64_t hash = 14695981039346656037ull;
-    HashTaggedField(hash, "DTFL_ITEM_VISUAL_V1");
+    HashTaggedField(hash, "DTFL_ITEM_VISUAL_V2");
     HashTaggedField(hash, itemId);
     HashTaggedField(hash, normRootRel);
-    HashTaggedField(hash, rootTomlBytes);
+    HashTaggedField(hash, queue.front().contents);
 
     std::vector<std::string> sortedKeys;
     sortedKeys.reserve(discoveredDeps.size());
@@ -997,57 +1033,43 @@ bool ComputeItemVisualHash(
     std::sort(sortedKeys.begin(), sortedKeys.end());
 
     for (const std::string& depKey : sortedKeys) {
-        const std::wstring& depPath = discoveredDeps[depKey];
-        HashTaggedField(hash, depKey);
-        uint64_t depSize = 0;
-        if (!StreamHashFile(depPath, hash, depSize)) {
-            if (diagOut) {
-                *diagOut = "failed to read visual dependency: " + depKey;
-            }
+        auto& dep = discoveredDeps.at(depKey);
+        if (!EndsWithTomlCaseInsensitive(depKey) && !Digest(dep.path, dep.digest)) {
+            if (diagOut) *diagOut = "failed to read visual dependency: " + depKey;
             return false;
         }
+        HashTaggedField(hash, depKey);
+        hash = ComputeFnv1a64(&dep.digest.bytes, sizeof(dep.digest.bytes), hash);
+        hash = ComputeFnv1a64(&dep.digest.hash, sizeof(dep.digest.hash), hash);
     }
 
     outVisualHash = hash;
     return true;
 }
 
-bool IsValidJpegFile(const std::wstring& path) {
-    if (path.empty()) {
-        return false;
-    }
-    HANDLE hFile = CreateFileW(
-        path.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return false;
-    }
+} // namespace
 
-    LARGE_INTEGER li{};
-    if (!GetFileSizeEx(hFile, &li) || li.QuadPart <= 1024) {
-        CloseHandle(hFile);
+bool ResolveModItemFileFromModToml(const std::wstring& modDir, std::string_view itemId,
+                                  std::string& outRelFile) {
+    return VisualScan{}.Resolve(modDir, itemId, outRelFile);
+}
+
+bool ComputeItemVisualHash(const std::wstring& modDir, std::string_view itemId,
+                           uint64_t& hash, std::string* diagOut) {
+    return VisualScan{}.Compute(modDir, itemId, hash, diagOut);
+}
+
+bool IsValidJpegFile(const std::wstring& path, uint64_t* digest) {
+    std::string bytes;
+    if (path.empty() || !ReadFileToString(path, bytes, 2 * 1024 * 1024) || !HasPreviewJpegStructure(bytes)) {
         return false;
     }
-
-    uint8_t hdr[3]{}, end[2]{};
-    LARGE_INTEGER tail{};
-    tail.QuadPart = -2;
-    DWORD got = 0;
-    const bool ok = (ReadFile(hFile, hdr, 3, &got, nullptr) != FALSE) &&
-                    got == 3 &&
-                    hdr[0] == 0xFFu &&
-                    hdr[1] == 0xD8u &&
-                    hdr[2] == 0xFFu &&
-                    SetFilePointerEx(hFile, tail, nullptr, FILE_END) &&
-                    ReadFile(hFile, end, 2, &got, nullptr) && got == 2 &&
-                    end[0] == 0xFFu && end[1] == 0xD9u;
-    CloseHandle(hFile);
-    return ok;
+    if (digest) {
+        ContentDigest hash;
+        hash.Update(bytes.data(), bytes.size());
+        *digest = hash.Finish();
+    }
+    return true;
 }
 
 std::string FormatModPictureFilename(std::string_view itemId, uint64_t modHash) {
@@ -1093,23 +1115,38 @@ std::string PicIndex::MakeItemFileKey(std::string_view itemId, std::string_view 
 bool PicIndex::Load(const std::wstring& indexPath) {
     entries_.clear();
     lookup_.clear();
-    byItemFile_.clear();
+    fileRefs_.clear();
+    knownItems_.clear();
 
     std::string content;
     if (!ReadFileToString(indexPath, content, kMaxSmallTomlBytes)) {
         return false;
     }
 
+    // V1 didn't bind the JPEG or fingerprint dependencies independently. Keep
+    // the pictures themselves, but never guess their V2 keys from stale rows.
+    constexpr size_t trailerBytes = sizeof(kIndexTrailer) - 1 + 16 + 1;
+    if (content.size() < sizeof(kIndexHeader) - 1 + trailerBytes || content.back() != '\n' ||
+        content.compare(0, sizeof(kIndexHeader) - 1, kIndexHeader) != 0) return false;
+    const size_t bodyBytes = content.size() - trailerBytes;
+    uint64_t check = 0;
+    if (content.compare(bodyBytes, sizeof(kIndexTrailer) - 1, kIndexTrailer) != 0 ||
+        !ParseHexU64Strict(std::string_view(content).substr(content.size() - 17, 16), check) ||
+        ComputeFnv1a64(content.data(), bodyBytes) != check) return false;
+    content.resize(bodyBytes);
+
     bool inPic = false;
     std::string curItem;
     uint64_t curHash = 0;
-    bool hasHash = false;
+    bool hasHash = false, hasJpegHash = false;
+    uint64_t jpegHash = 0;
     std::string curFile;
 
     auto commitEntry = [&]() {
-        if (inPic && !curItem.empty() && hasHash && !curFile.empty()) {
-            Upsert(curItem, curHash, curFile);
+        if (inPic && !curItem.empty() && hasHash && hasJpegHash && !curFile.empty()) {
+            Upsert(curItem, curHash, curFile, jpegHash);
         }
+        hasJpegHash = false;
         curItem.clear();
         curHash = 0;
         hasHash = false;
@@ -1166,6 +1203,9 @@ bool PicIndex::Load(const std::wstring& indexPath) {
                 } else {
                     hasHash = ParseHexU64Strict(val, curHash);
                 }
+            } else if (key == "jpeg") {
+                std::string hex;
+                hasJpegHash = ParseTomlQuotedValue(val, hex) && hex.size() == 16 && ParseHexU64Strict(hex, jpegHash);
             } else if (key == "file") {
                 ParseTomlQuotedValue(val, curFile);
             }
@@ -1186,8 +1226,8 @@ bool PicIndex::SaveAtomic(const std::wstring& indexPath) const {
         EnsureDirectoryRecursiveW(indexPath.substr(0, lastSep));
     }
 
-    std::string payload = "# Dirt Town Fast Load picture cache index v1\n";
-    payload.reserve(64 + entries_.size() * 128);
+    std::string payload = kIndexHeader;
+    payload.reserve(96 + entries_.size() * 160);
 
     char hexBuf[24];
     for (const PicIndexEntry& e : entries_) {
@@ -1197,11 +1237,17 @@ bool PicIndex::SaveAtomic(const std::wstring& indexPath) const {
         payload.append(EscapeTomlString(e.item_id));
         payload.append("\"\nhash = \"");
         payload.append(hexBuf, 16);
+        std::snprintf(hexBuf, sizeof(hexBuf), "%016llx", static_cast<unsigned long long>(e.jpeg_hash));
+        payload.append("\"\njpeg = \"");
+        payload.append(hexBuf, 16);
         payload.append("\"\nfile = \"");
         payload.append(EscapeTomlString(e.cached_filename));
         payload.append("\"\n");
     }
 
+    std::snprintf(hexBuf, sizeof(hexBuf), "%016llx", static_cast<unsigned long long>(
+        ComputeFnv1a64(payload.data(), payload.size())));
+    payload.append(kIndexTrailer).append(hexBuf, 16).push_back('\n');
     if (payload.size() > kMaxSmallTomlBytes) return false;
     const std::wstring tmpPath = CacheTempPath(indexPath);
     HANDLE hFile = CreateFileW(
@@ -1248,13 +1294,18 @@ bool PicIndex::HasFilename(std::string_view itemId, std::string_view cachedFilen
     if (itemId.empty() || cachedFilename.empty()) {
         return false;
     }
-    return byItemFile_.find(MakeItemFileKey(itemId, cachedFilename)) != byItemFile_.end();
+    return fileRefs_.count(MakeItemFileKey(itemId, cachedFilename)) != 0;
+}
+
+bool PicIndex::HasItem(const std::string& itemId) const {
+    return knownItems_.count(itemId) != 0;
 }
 
 bool PicIndex::Upsert(
     std::string_view itemId,
     uint64_t visualHash,
-    std::string_view cachedFilename) {
+    std::string_view cachedFilename,
+    uint64_t jpegHash) {
     uint64_t fileHash = 0;
     if (!ValidItemId(itemId) || cachedFilename.size() != itemId.size() + 24 ||
         !ParseHexU64Strict(cachedFilename.substr(itemId.size() + 1, 16), fileHash) ||
@@ -1266,31 +1317,26 @@ bool PicIndex::Upsert(
     if (it != lookup_.end()) {
         PicIndexEntry& entry = entries_[it->second];
         if (entry.cached_filename == cachedFilename) {
-            return false;
+            if (entry.jpeg_hash == jpegHash) return false;
+            entry.jpeg_hash = jpegHash;
+            return true;
         }
-        const std::string oldFileKey = MakeItemFileKey(itemId, entry.cached_filename);
-        entry.cached_filename.assign(cachedFilename.data(), cachedFilename.size());
-        bool stillReferenced = false;
-        for (const PicIndexEntry& e : entries_) {
-            if (e.item_id == itemId &&
-                MakeItemFileKey(e.item_id, e.cached_filename) == oldFileKey) {
-                stillReferenced = true;
-                break;
-            }
-        }
-        if (!stillReferenced) {
-            byItemFile_.erase(oldFileKey);
-        }
-        byItemFile_.insert(MakeItemFileKey(itemId, cachedFilename));
+        const auto oldFileKey = MakeItemFileKey(itemId, entry.cached_filename);
+        ++fileRefs_[MakeItemFileKey(itemId, cachedFilename)];
+        auto old = fileRefs_.find(oldFileKey);
+        if (--old->second == 0) fileRefs_.erase(old);
+        entry.cached_filename.assign(cachedFilename);
+        entry.jpeg_hash = jpegHash;
         return true;
     }
     const size_t idx = entries_.size();
     entries_.push_back(PicIndexEntry{
         std::string(itemId.data(), itemId.size()),
         visualHash,
-        std::string(cachedFilename.data(), cachedFilename.size())});
+        std::string(cachedFilename.data(), cachedFilename.size()), jpegHash});
     lookup_.emplace(std::move(key), idx);
-    byItemFile_.insert(MakeItemFileKey(itemId, cachedFilename));
+    ++fileRefs_[MakeItemFileKey(itemId, cachedFilename)];
+    knownItems_.insert(entries_.back().item_id);
     return true;
 }
 
@@ -1302,71 +1348,92 @@ size_t PicIndex::Size() const noexcept {
 // Prepass & Post-Render Update
 // ============================================================================
 
+namespace {
+
+bool ConfirmedMissing(const std::wstring& path) {
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+    const DWORD code = GetLastError();
+    return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND;
+}
+
+bool PublishPicture(const std::wstring& source, const std::wstring& target, uint64_t expected) {
+    // Stage even hard links: validate exactly the file to be published, then
+    // rename without replacement. A concurrent writer always keeps its target.
+    const auto temp = CacheTempPath(target);
+    if (!CreateHardLinkW(temp.c_str(), source.c_str(), nullptr)) {
+        uint64_t sourceHash = 0;
+        if (!IsValidJpegFile(source, &sourceHash) || sourceHash != expected ||
+            !CopyFileW(source.c_str(), temp.c_str(), TRUE)) return false;
+    }
+    struct Cleanup {
+        const std::wstring& path;
+        bool active = true;
+        ~Cleanup() { if (active) DeleteFileW(path.c_str()); }
+    } cleanup{temp};
+    uint64_t stagedHash = 0;
+    if (!IsValidJpegFile(temp, &stagedHash) || stagedHash != expected ||
+        !ConfirmedMissing(target + L".try") || !MoveFileW(temp.c_str(), target.c_str())) return false;
+    cleanup.active = false;
+    return true;
+}
+
+} // namespace
+
 PicPrepassResult PrepassModPictures(
     const std::wstring& modPicturesDir,
     const std::vector<PicModItemInput>& items,
-    PicIndex& index,
-    std::unordered_map<std::string, uint64_t>* computedHashesOut) {
+    const PicIndex& index,
+    PicturePlan* plan,
+    bool reuseOnly) {
     PicPrepassResult res{};
-    bool ensuredDir = false;
-    if (computedHashesOut) computedHashesOut->clear();
+    VisualScan scan;
+    if (plan) plan->clear();
 
-    for (const PicModItemInput& item : items) {
+    for (const auto& item : items) {
         ++res.total_items;
         if (modPicturesDir.empty() || !ValidItemId(item.item_id)) {
             ++res.errors;
             continue;
         }
-
-        const std::string targetFilename = FormatModPictureFilename(item.item_id, item.mod_hash);
-        const std::wstring targetPath = JoinPathAsciiW(modPicturesDir, targetFilename);
-        if (IsValidJpegFile(targetPath)) {
-            ++res.already_present;
-            continue;
-        }
-
-        uint64_t visualHash = 0;
-        if (!ComputeItemVisualHash(Utf8ToWide(item.mod_dir), item.item_id, visualHash)) {
-            ++res.errors;
-            ++res.need_render;
-            continue;
-        }
-
-        if (computedHashesOut) {
-            (*computedHashesOut)[targetFilename] = visualHash;
-        }
-
-        const PicIndexEntry* cached = index.Find(item.item_id, visualHash);
-        if (cached &&
-            !cached->cached_filename.empty() &&
-            cached->cached_filename != targetFilename) {
-            const std::wstring cachedPath = JoinPathAsciiW(modPicturesDir, cached->cached_filename);
-            if (IsValidJpegFile(cachedPath)) {
-                if (!ensuredDir) {
-                    EnsureDirectoryRecursiveW(modPicturesDir);
-                    ensuredDir = true;
-                }
-                // Never delete or overwrite a preview the game may be writing.
-                BOOL linked = CreateHardLinkW(targetPath.c_str(), cachedPath.c_str(), nullptr);
-                if (!linked && GetFileAttributesW(targetPath.c_str()) == INVALID_FILE_ATTRIBUTES &&
-                    GetLastError() == ERROR_FILE_NOT_FOUND) {
-                    const auto temp = CacheTempPath(targetPath);
-                    if (CopyFileW(cachedPath.c_str(), temp.c_str(), TRUE)) {
-                        linked = IsValidJpegFile(temp) && MoveFileW(temp.c_str(), targetPath.c_str());
-                        if (!linked) DeleteFileW(temp.c_str());
-                    }
-                }
-
-                if (linked && IsValidJpegFile(targetPath)) {
-                    ++res.linked_from_cache;
-                    continue;
-                }
+        const auto filename = FormatModPictureFilename(item.item_id, item.mod_hash);
+        const auto target = JoinPathAsciiW(modPicturesDir, filename);
+        if (!ConfirmedMissing(target)) {
+            if (IsValidJpegFile(target)) {
+                ++res.already_present;
+            } else {
+                ++res.blocked_targets;
+                if (plan) plan->try_emplace(filename);
             }
+            continue;
         }
-
+        PictureWork scratch{};
+        auto& work = plan ? (*plan)[filename] : scratch;
+        // Respect both an in-progress render and the game's crash-loop guard.
+        if (!ConfirmedMissing(target + L".try")) {
+            ++res.blocked_targets;
+            continue;
+        }
         ++res.need_render;
+        // No engine call in reuse-only mode: only scan possible matches.
+        if (reuseOnly && !index.HasItem(item.item_id)) continue;
+        if (!scan.Compute(Utf8ToWide(item.mod_dir), item.item_id, work.visual_hash)) {
+            ++res.errors;
+            continue;
+        }
+        if (!reuseOnly) work.state = PictureWork::State::Pending;
+        const auto* cached = index.Find(item.item_id, work.visual_hash);
+        if (!cached || cached->cached_filename == filename) continue;
+        const auto source = JoinPathAsciiW(modPicturesDir, cached->cached_filename);
+        if (PublishPicture(source, target, cached->jpeg_hash)) {
+            work.state = PictureWork::State::Reused;
+            work.jpeg_hash = cached->jpeg_hash;
+            ++res.linked_from_cache;
+            --res.need_render;
+        } else {
+            ++res.rejected_sources;
+        }
     }
-
+    res.scan = scan.stats;
     return res;
 }
 
@@ -1374,46 +1441,35 @@ size_t UpdatePicIndexAfterRender(
     const std::wstring& modPicturesDir,
     const std::vector<PicModItemInput>& items,
     PicIndex& index,
-    const std::unordered_map<std::string, uint64_t>* precomputedHashes) {
+    const PicturePlan* plan,
+    PicScanStats* stats) {
     size_t updated = 0;
-
-    for (const PicModItemInput& item : items) {
-        if (modPicturesDir.empty() || !ValidItemId(item.item_id)) {
-            continue;
+    VisualScan scan;
+    for (const auto& item : items) {
+        if (modPicturesDir.empty() || !ValidItemId(item.item_id)) continue;
+        const auto filename = FormatModPictureFilename(item.item_id, item.mod_hash);
+        const PictureWork* work = nullptr;
+        if (plan) {
+            const auto it = plan->find(filename);
+            if (it != plan->end()) work = &it->second;
         }
-
-        const std::string targetFilename = FormatModPictureFilename(item.item_id, item.mod_hash);
-
-        uint64_t visualHash = 0;
-        bool haveHash = false;
-        if (precomputedHashes) {
-            const auto it = precomputedHashes->find(targetFilename);
-            if (it != precomputedHashes->end()) {
-                visualHash = it->second;
-                haveHash = true;
-            }
+        if (work && work->state == PictureWork::State::Blocked) continue;
+        if (!work && index.HasFilename(item.item_id, filename)) continue;
+        const auto target = JoinPathAsciiW(modPicturesDir, filename);
+        uint64_t jpegHash = 0, visualHash = 0;
+        if (!IsValidJpegFile(target, &jpegHash) || !ConfirmedMissing(target + L".try")) continue;
+        if (work && work->state == PictureWork::State::Reused) {
+            if (work->jpeg_hash != jpegHash) continue;
+            visualHash = work->visual_hash;
+        } else {
+            // A pack update during capture must not bind the old picture to
+            // the new mesh. Use a fresh scan, including on the first render.
+            if (!scan.Compute(Utf8ToWide(item.mod_dir), item.item_id, visualHash)) continue;
+            if (work && work->visual_hash != visualHash) continue;
         }
-
-        if (!haveHash && index.HasFilename(item.item_id, targetFilename)) {
-            continue;
-        }
-
-        const std::wstring targetPath = JoinPathAsciiW(modPicturesDir, targetFilename);
-        if (!IsValidJpegFile(targetPath)) {
-            continue;
-        }
-
-        if (!haveHash) {
-            if (!ComputeItemVisualHash(Utf8ToWide(item.mod_dir), item.item_id, visualHash)) {
-                continue;
-            }
-        }
-
-        if (index.Upsert(item.item_id, visualHash, targetFilename)) {
-            ++updated;
-        }
+        if (index.Upsert(item.item_id, visualHash, filename, jpegHash)) ++updated;
     }
-
+    if (stats) *stats = scan.stats;
     return updated;
 }
 

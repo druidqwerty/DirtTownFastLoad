@@ -2,149 +2,125 @@
 
 Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [support on Boosty](https://boosty.to/lrgpp).
 
-# Dirt Town: Fast Load (`v1.0.2`)
+# Dirt Town: Fast Load v1.1.0
 
-**v1.0.2 · Dirt Town (`AppID 5275590`, `staging5`) · Native C++17 Loading & Mod-Thumbnail Accelerator (`WinPixEventRuntime.dll`)** — [Русский](#русский)
-
----
+**Windows x64 · Steam `staging5` · [Download](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest) · [Русский](#русский)**
 
 ## English
 
-**Dirt Town: Fast Load** is a standalone native C++17 loading-screen, startup, and mod-thumbnail accelerator for **Dirt Town** — built for heavy Workshop mod lists and designed to run alongside **Mod Economy (`VERSION.dll`)**, **Dirt Town Radio (`WINMM.dll`)**, and **Character Skins Pack (`dxgi.dll`)**.
+Updating one machine in a vehicle pack shouldn't mean rendering every thumbnail again. Fast Load checks the visual files of each item, reuses matching pictures and speeds up new captures. It also maps the base archive read-only, caches immutable resources in RAM and skips non-dump GPU ground diagnostics.
 
-**v1.0.2:** Updated all 17 AOB signatures and prologues for **`staging5`** (`Dirt Town 0.2.0 d92831bb5c11`, build `20263610013`, Steam `buildid 27700264`, `dirttown.exe` `31951640 B`). Hardened `read_asset` (48-byte anchor rejecting twin `0x01276AF0`), `data_stamp_compute` (24 B), `ensure_mod_pictures` (28 B), and `load_skin_mesh` (40 B) against false matches, and added `--skip-game-exe` to `test_fast_load.exe`. ABI and `data.pack` format are unchanged.
+**New in 1.1.0:** two more preview modes, shared asset checks, one fewer full-size memory copy on ordinary resource and texture cache hits, and optional full-file startup validation. Missing dependencies, broken JPEG structures, changed source images and damaged indexes no longer qualify for reuse. Existing game pictures and `.try` markers are not overwritten by the mod.
 
-> **Required Game Build (`Staging 5`):** Targets the **`staging5`** test branch in Steam (`Dirt Town 0.2.0 d92831bb5c11`, Steam `buildid 27700264`): right-click **Dirt Town** → **Properties...** → **Game Versions & Betas** → select **`staging5`** (no access code needed). Other builds are not supported.
+On 61 packs / 271 items, **checking a simulated pack update and reusing existing previews** took 0.75 s instead of 1.89 s (median of six passes per version). Unchanged prepasses took 3.75 ms vs 2.30 ms. These are cache operations, **not total game load time**. [Method and results](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/docs/BENCHMARK_1.1.0.md)
 
-### Previous v1.0.0 measurements (62 Mods / 271 Items)
-- **Mod preview rendering (`ensure_mod_pictures`):** **~4× faster** fresh thumbnail rendering (`18` new previews in `5.08 s` ≈ `282 ms/item` vs `~1.1–1.4 s/item` vanilla) + **instant hardlink reuse** across mod-pack updates whenever an item's visual files (`.toml`, `.mesh`, `.coarse`, textures) did not change (audio/script/sibling-vehicle edits no longer trigger full-pack re-renders).
-- **Startup `data_stamp` hash (`4.63 s → < 1 ms`):** caches the exact vanilla co-op data fingerprint on disk after the first run and checks tracked metadata for `dirttown.exe`, `data.pack`, `dxgi.dll`, `character_skins/skins.toml`, or `VERSION.dll`.
-- **Scene & menu loading:** eliminates 4 synchronous read-only GPU ground probe/scan readback stalls per site load (72 GPU stalls skipped during 18 previews alone), maps `data.pack` (`310 MB`) once into RAM with 64-bit XOR decoding, and caches immutable pack assets + decoded RGBA8 textures in bounded RAM LRU caches.
+### Install or update
 
-### What It Speeds Up
-- **Per-item mod picture cache + fast capture (`mod_pictures_mode = "fast"`):**
-  - Tracks per-item visual FNV-1a hashes in `mod-pictures/fast_load_pic_index.toml` and reuses unchanged JPEGs via `CreateHardLinkW` (fallback `CopyFileW`), with zero disk re-hashing on warm runs.
-  - Scales thumbnail capture from vanilla `2560×1440` to `1280×720` (2× SSAA for the saved `640×360` JPEG; Workshop upload previews outside `ensure_mod_pictures` stay full `2560×1440`).
-  - Reduces thumbnail settle ticks from `120` to `25` in memory (`ui/picture.toml`) without editing game files.
-  - Skips off-screen avatar mesh & outfit loading during item thumbnail capture (`skip_picture_avatar = true`).
-  - Optional `mod_pictures_mode = "skip"` mode skips thumbnail generation completely (game cleanly renders placeholders), or `"vanilla"` leaves thumbnail generation untouched.
-- **Memory-mapped `data.pack` reader (`PackMmap`):** read-only `MapViewOfFile` + aligned 64-bit XOR decryption, eliminating per-read `fopen/fseek/fread/fclose`.
-- **Bounded RAM LRU caches:** caches immutable `data.pack` assets (`192 MB`) and decoded RGBA8 textures (`128 MB`). Mutable user paths (`saves/`, `mods/`, `workshop-mods/`, `AppData`, loose overrides) are never cached as immutable.
-- **Startup `data_stamp` disk cache:** stored in `fast_load_data_stamp.cache` with full fingerprint validation and integrity hash.
-- **Skip non-dump GPU ground diagnostics:** skips read-only `ground_probe` (`init`/`start`) and `ground_scan` GPU→CPU readbacks while preserving manual `dump` calls.
+1. In Steam, right-click **Dirt Town → Properties → Game Versions & Betas → `staging5`**. Supported: Dirt Town 0.2.0 `d92831bb5c11`, Steam build `27700264`, AppID `5275590`. Close the game and back up your saves.
+2. Choose **Fast Load** in the optional [Dirt Town Mod Installer v2.3.0+](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest). **Or** get `DirtTownFastLoad-v1.1.0-win64.zip` and `SHA256SUMS.txt` from the [same release](https://github.com/druidqwerty/DirtTownFastLoad/releases/tag/v1.1.0), check the hashes and copy only `WinPixEventRuntime.dll` beside `dirttown.exe`. Replace only a previous Fast Load DLL, never another mod's file. Workshop subscriptions do **not** install this DLL.
+3. Start the game. Settings and `dirttown_fast_load.log` appear in the game folder. An existing `fast_load_config.toml` is kept; edit the existing mode line or add a missing setting and restart. No manual cache deletion is needed. The v2 picture index rebuilds from current JPEGs on the first eligible pass; old index rows alone cannot restore pictures of an already changed revision.
 
-### Installation
-- **Steam Workshop (Guide-Only Page):** [Dirt Town: Fast Load (`3864281015`)](https://steamcommunity.com/sharedfiles/filedetails/?id=3864281015) *(per Dirt Town Steam Workshop rules, `.dll` files are hosted on GitHub Releases rather than the Workshop).*
-- **Option 1 — 1-Click Installer (Recommended):**
-  1. Download the plain-text **[`DirtTownModInstaller.bat`](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** (`v2.2.0+`) and run it.
-  2. Select **`Dirt Town: Fast Load`** — it checks `staging5`, backs up saves, verifies `SHA256SUMS.txt`, and installs/updates `WinPixEventRuntime.dll`.
-- **Option 2 — Manual Installation:**
-  1. Switch **Dirt Town** to the **`staging5`** branch in Steam.
-  2. Download `DirtTownFastLoad-v1.0.2-win64.zip` from **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**.
-  3. Copy **`WinPixEventRuntime.dll`** into your Dirt Town game folder right next to **`dirttown.exe`** (e.g. `...\Steam\steamapps\common\Dirt Town\`).
-  4. Launch the game. On first run, `fast_load_config.toml` and `dirttown_fast_load.log` are created next to `dirttown.exe`.
-- **Uninstall:** Remove via `DirtTownModInstaller.bat` or delete `WinPixEventRuntime.dll` (and optionally `fast_load_config.toml`, `fast_load_data_stamp.cache`, and `dirttown_fast_load.log`).
+### Choose how previews work
 
-### Configuration (`fast_load_config.toml`)
-Auto-created next to `dirttown.exe` on first launch:
-- `enabled = true` — master switch.
-- `enable_pack_mmap = true` — memory-mapped 64-bit XOR `data.pack` reader.
-- `enable_asset_cache = true` / `asset_cache_mb = 192` — immutable asset RAM LRU budget (`16..1024` MB).
-- `enable_image_cache = true` / `image_cache_mb = 128` — decoded RGBA8 image RAM LRU budget (`16..1024` MB).
-- `enable_data_stamp_cache = true` — validated `data_stamp` disk cache.
-- `enable_skip_gpu_diagnostics = true` — skip non-dump GPU ground probe/scan stalls.
-- `mod_pictures_mode = "fast"` — `"fast"` (accelerated + per-item cache), `"skip"` (skip previews), or `"vanilla"`.
-- `enable_pic_per_item_cache = true` — reuse unchanged mod item JPEGs by visual hash.
-- `picture_render_width = 1280` — 16:9 thumbnail render width (`640..2560`, rounded to multiple of `32`).
-- `picture_settle_ticks = 25` — physics settle ticks per thumbnail (`10..120`, vanilla `120`).
-- `skip_picture_avatar = true` — skip off-screen avatar mesh & outfits during thumbnail capture.
-- `verbose_log = false` — enable detailed debug logging in `dirttown_fast_load.log`.
+Set `mod_pictures_mode` to **one** of the following quoted values. Leave `enable_pic_per_item_cache = true` for automatic reuse and batch detection.
 
-### Save-Guard and co-op
-- Never edits `data.pack` or game saves, and never alters gameplay simulation, vehicle physics, economy, or network packets.
-- Offline Release build passed all 7 test groups and 17/17 AOB signatures (with simulated `dxgi.dll` `0xE9` JMP tolerance) against real `staging5` `dirttown.exe` (`31951640 B`). Live game startup, co-op, and speed benchmarks were not re-run for `v1.0.2`. Restart after updates. The startup cache compares metadata and pack edges, not every byte. For troubleshooting, set `enable_data_stamp_cache = false`.
+| Value | Behavior |
+| --- | --- |
+| `"fast"` | Default. Reuse matching images, then render missing ones at your settings (normally 1280×720, 25 settle ticks). |
+| `"adaptive"` | Like fast. If at least 12 pictures still need rendering, cap this batch at 960×540 and 20 ticks. Lower custom limits win. Faster captures can be softer or less settled. |
+| `"reuse"` | Reuse matching cached pictures **without starting new captures**. New or changed items may show placeholders. Switch back to fast or adaptive to fill gaps. |
+| `"skip"` | Skip both reuse and new captures. |
+| `"vanilla"` | Leave the entire preview pass to the game. Other load optimizations remain active. |
 
-### Security & Transparency
-- **Separate proxy slot:** `WinPixEventRuntime.dll` provides three PIX marker exports without replacing `VERSION.dll`, `WINMM.dll` or `dxgi.dll`. Do not overwrite a different proxy with the same name.
-- **Minimal static imports:** compiled with static CRT (`/MT`) and strictly **`KERNEL32.dll`-only** Windows imports (verified in CI by `test_fast_load.exe`), zero obfuscation, zero network code. Full proxy/entry source: [`src/winpix_exports.cpp`](src/winpix_exports.cpp), [`src/winpix.def`](src/winpix.def), [`src/dllmain.cpp`](src/dllmain.cpp).
-- **Verifiable public builds:** every release is compiled publicly on GitHub Actions (`windows-latest`) with automated unit tests, `SHA256SUMS.txt`, and cryptographic **SLSA Build Provenance** (`actions/attest-build-provenance@v2`). Some antivirus heuristics can flag unsigned native DLLs — you can verify provenance with `gh attestation verify` or compile directly from source. Check the release SHA-256 on [VirusTotal](https://www.virustotal.com/gui/home/search). MinHook: see `MinHook.LICENSE.txt` in the archive.
+Existing pictures aren't regenerated just because you changed a setting. The saved picture stays 640×360; Workshop upload captures outside the preview pass keep their original resolution. With per-item caching off, adaptive falls back to the configured fixed settings and reuse acts like skip.
 
-### Build from Source
-Requires Windows x64, Visual Studio 2022+ (MSVC C++17), CMake 3.20+, and Ninja:
-```pwsh
+### Other settings and troubleshooting
+
+- `picture_render_width = 1280` (640–2560, rounded to 32), `picture_settle_ticks = 25` (10–120), `skip_picture_avatar = true` (skip the off-screen avatar during capture only).
+- `enable_pack_mmap = true`, `enable_asset_cache = true`, `enable_image_cache = true`. RAM budgets: `asset_cache_mb = 192`, `image_cache_mb = 128` (16–1024 each). In-flight readers can briefly retain evicted buffers. Loose mods, saves and virtual Character Skins files are excluded.
+- `enable_data_stamp_cache = true` stores the **game's own** result. Default `full_stamp_validation = false` checks metadata, executable headers, both edges of `data.pack` and the skins manifest. Set it to `true` for a slower scan of every byte in the EXE, pack and tracked optional `dxgi.dll`, `VERSION.dll` and `character_skins/skins.toml`. Switching modes causes a fresh calculation. These are change detectors, not security checks. Restart after pack updates. Disable the stamp cache if diagnosing a co-op mismatch.
+- `enable_skip_gpu_diagnostics = true` keeps explicit ground probe dumps. `verbose_log = true` adds diagnostics. `Previews` separates the estimated backlog from capture attempts and successes; `Preview I/O` shows shared reads and RAM hits. `enabled = false` disables all hooks after restart.
+
+### Save-Guard, compatibility and verification
+
+Safe to add to or remove from an existing save. Fast Load writes its own configuration, log and caches, not save data, gameplay rules or network packets. To uninstall, close the game and remove only the Fast Load DLL. Optionally remove its configuration, `fast_load_data_stamp.cache`, log and `mod-pictures/fast_load_pic_index.toml`. **Do not clear your profile or the entire pictures folder.**
+
+Tested in isolated staging5 launches alone and with Mod Economy, Radio's DLL and Character Skins. The offline suite checks 17/17 signatures on the local EXE and runs all five policies with simulated engine callbacks. No live two-PC co-op test. Other game builds are not supported.
+
+This unsigned native DLL can trigger antivirus heuristics. See the [entry point](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/src/dllmain.cpp), [three PIX exports](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/src/winpix_exports.cpp), [public build](https://github.com/druidqwerty/DirtTownFastLoad/actions) and [VirusTotal hash lookup](https://www.virustotal.com/gui/home/search). No obfuscation or network client. Only `KERNEL32.dll` is statically imported. ZIP, DLL and sums have GitHub Actions build provenance.
+
+```powershell
+Get-FileHash .\DirtTownFastLoad-v1.1.0-win64.zip -Algorithm SHA256
+gh attestation verify .\DirtTownFastLoad-v1.1.0-win64.zip -R druidqwerty/DirtTownFastLoad
+```
+
+### Build and credits
+
+Windows x64, MSVC C++17, CMake 3.20+, Ninja. In an x64 Developer PowerShell:
+
+```powershell
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-### My Mods for Dirt Town
-- **[Dirt Town Mod Installer](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** — Plain-text `.bat` installer & repair utility for my Dirt Town mods.
-- **[Dirt Town: Mod Economy](https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526)** — Paid Forward Station shop for modded machinery, Economy Panel, Sell, Test Drive & co-op sync.
-- **[Dirt Town: Character Skins Pack](https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969)** — 40 procedural 3D crew outfits + adaptive HiDPI `F8` Wardrobe & co-op skin sync.
-- **[Dirt Town Radio](https://steamcommunity.com/sharedfiles/filedetails/?id=3862616563)** — Synchronized in-cab Yandex Music radio for solo and co-op.
-- **[Mercedes-Benz G 350 d | Station Wagon 4.5 Pack](https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240)** — W464 G 350 d expedition & utility vehicles.
+Set `DIRTTOWN_EXE` for a custom path. `CI=true` skips only the installed-game signature test. Built with AI assistance (DeepSeek Harness / GPT-6.3 Astra). Includes [MinHook](https://github.com/TsudaKageyu/minhook) and [xxHash 0.8.4](https://github.com/Cyan4973/xxHash/releases/tag/v0.8.4) (header copyright © 2012–2023 Yann Collet, BSD-2-Clause); see `MinHook.LICENSE.txt` and `xxHash.LICENSE.txt` in the ZIP.
 
-Copyright (c) 2026 druidqwerty. MIT License.
+**My other Dirt Town mods:** [Mod Economy](https://github.com/druidqwerty/DirtTownModEconomy) · [Character Skins](https://github.com/druidqwerty/DirtTownCharacterSkins) · [Radio (preview)](https://github.com/druidqwerty/DirtTownRadio) · [G 350 d](https://github.com/druidqwerty/DirtTownG350d)
+
+© 2026 druidqwerty. MIT License.
 
 ---
 
 ## Русский
 
+[![Поддержать на Boosty](https://raw.githubusercontent.com/druidqwerty/DirtTownFastLoad/bc9911cd1192338d7f2a9860a33c5fb4f5f32e2d/docs/banner-ru.png)](https://boosty.to/lrgpp)
+
 Бесплатно, исходники открыты. Код пишет нейросеть, а с меня — постановка задач, тесты и время. Если мод сделал игру лучше: [поддержать на Boosty](https://boosty.to/lrgpp).
 
-**Dirt Town: Fast Load** — нативный C++17-ускоритель запуска, загрузки карт и генерации превью модов для **Dirt Town**. Сделан для больших сборок из Мастерской и рассчитан на работу с **Mod Economy (`VERSION.dll`)**, **Dirt Town Radio (`WINMM.dll`)** и **Character Skins Pack (`dxgi.dll`)**.
+**Dirt Town: Fast Load v1.1.0** ускоряет загрузку ресурсов и создание превью техники. Если в большом паке поменялась одна машина, мод проверит модели и текстуры каждой позиции и подставит готовые картинки для остальных. Архив игры открывается только для чтения, а повторно используемые ресурсы и текстуры остаются в оперативной памяти.
 
-**v1.0.2:** обновлены все 17 AOB-сигнатур и прологов под ветку **`staging5`** (`Dirt Town 0.2.0 d92831bb5c11`, build `20263610013`, Steam `buildid 27700264`, `dirttown.exe` `31951640 B`). Ужесточены шаблоны `read_asset` (48-байтный якорь отсекает близнеца `0x01276AF0`), `data_stamp_compute` (24 Б), `ensure_mod_pictures` (28 Б) и `load_skin_mesh` (40 Б), добавлен флаг `--skip-game-exe` в `test_fast_load.exe`. ABI и формат `data.pack` не изменились.
+**Что нового:** два режима превью, проверка общих моделей без повторного чтения, на одну полную копию меньше при обычной выдаче ресурса или текстуры из кэша. Появилась полная сверка файлов при проверке кэша запуска. Мод не распространяет картинки с нарушенной структурой JPEG, изменённым содержимым или неполными зависимостями и не перезаписывает готовые превью и метки `.try` игры.
 
-> **Обязательный билд игры («Staging 5»):** предназначен для ветки **`staging5`** в Steam (`Dirt Town 0.2.0 d92831bb5c11`, Steam `buildid 27700264`): ПКМ по **Dirt Town** → **Свойства...** → **Версии и бета-версии** → выбрать **`staging5`** (код доступа не нужен). Другие сборки не поддерживаются.
+На стенде из 61 мода с 271 позицией **проверка обновления и подстановка готовых картинок** заняла 0,75 с вместо 1,89 с — медиана шести проходов на каждую версию. Когда всё уже на месте, проверка заняла 3,75 мс вместо 2,30 мс. Это замер кэша, **не времени запуска всей игры**. [Методика и результаты](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/docs/BENCHMARK_1.1.0.md)
 
-### Замеры предыдущей версии v1.0.0 (62 мода / 271 позиция)
-- **Генерация превью модов (`ensure_mod_pictures`):** ускорение рендера новых картинок **в ~4 раза** (`18` новых превью за `5,08 с` ≈ `282 мс/шт.` против ванильных `~1,1–1,4 с/шт.`) + **мгновенное переиспользование через hardlink** при обновлении мод-паков, если визуальные файлы конкретной машины (`.toml`, `.mesh`, `.coarse`, текстуры) не менялись (правка звуков, скриптов или соседней техники больше не вызывает перерендер всего пака).
-- **Хэш `data_stamp` при хосте/входе (`4,63 с → < 1 мс`):** сохраняет точный ванильный хэш данных на диск и проверяет отслеживаемые параметры `dirttown.exe`, `data.pack`, `dxgi.dll`, `character_skins/skins.toml` или `VERSION.dll`.
-- **Загрузка площадок и меню:** убирает 4 синхронные read-only GPU-пробы грунта на каждую загрузку (72 простоя GPU снято только на 18 превью), держит `data.pack` (`310 МБ`) отображённым в памяти с 64-битным XOR и кэширует неизменяемые ассеты и декодированные PNG в ОЗУ.
+### Установка и обновление
 
-### Что ускоряет мод
-- **Попредметный кэш превью + быстрый захват (`mod_pictures_mode = "fast"`):**
-  - Ведёт индекс визуальных FNV-1a хэшей в `mod-pictures/fast_load_pic_index.toml`, подставляет неизменённые JPEG через `CreateHardLinkW` (или копирование) и не перехэширует диск на тёплых запусках.
-  - Снижает разрешение захвата превью с `2560×1440` до `1280×720` (2× SSAA для итоговых `640×360`; превью для загрузки в Workshop вне `ensure_mod_pictures` остаются `2560×1440`).
-  - Сокращает тики стабилизации физики со `120` до `25` в памяти (`ui/picture.toml`) без правки файлов игры.
-  - Пропускает загрузку невидимого в кадре аватара и нарядов во время съёмки превью (`skip_picture_avatar = true`).
-  - Опционально доступны режимы `mod_pictures_mode = "skip"` (мгновенный пропуск превью с аккуратной заглушкой игры) и `"vanilla"`.
-- **Memory-mapped чтение `data.pack` (`PackMmap`):** однократный `MapViewOfFile` (read-only) + 64-битная XOR-расшифровка вместо повторных `fopen/fseek/fread/fclose`.
-- **Ограниченные LRU-кэши в ОЗУ:** неизменяемые ассеты `data.pack` (`192 МБ`) и декодированные RGBA8-текстуры (`128 МБ`). Сохранения, моды, Workshop и файлы редактора карт никогда не кэшируются как неизменяемые.
-- **Дисковый кэш `data_stamp`:** хранится в `fast_load_data_stamp.cache` с проверкой целостности и зависимостей.
-- **Пропуск диагностических GPU-проб грунта:** отключает `ground_probe` (`init`/`start`) и `ground_scan`, сохраняя явный режим `dump`.
+1. В Steam откройте **Dirt Town → Свойства → Версии и бета-версии → `staging5`**. Поддерживается Dirt Town 0.2.0 `d92831bb5c11`, сборка Steam `27700264`, Windows x64. Закройте игру и сделайте резервную копию сохранений.
+2. Выберите **Fast Load** в [Dirt Town Mod Installer v2.3.0+](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest). **Или** скачайте `DirtTownFastLoad-v1.1.0-win64.zip` и `SHA256SUMS.txt` из [одного релиза](https://github.com/druidqwerty/DirtTownFastLoad/releases/tag/v1.1.0), сверьте суммы и положите только `WinPixEventRuntime.dll` рядом с `dirttown.exe`. Заменяйте лишь прежнюю DLL Fast Load, не одноимённый файл другого мода. Подписка в Мастерской DLL **не устанавливает**.
+3. После запуска рядом с игрой появятся настройки и журнал `dirttown_fast_load.log`. Старый `fast_load_config.toml` сохранится. Измените существующую строку режима или добавьте недостающую настройку и перезапустите игру. Чистить кэш вручную не нужно: новый индекс при первом подходящем проходе заново учтёт текущие JPEG. Из одного старого индекса восстановить картинки для уже сменившейся версии пака нельзя.
 
-### Установка
-- **Steam Workshop (текстовая страница-гайд):** [Dirt Town: Fast Load (`3864281015`)](https://steamcommunity.com/sharedfiles/filedetails/?id=3864281015) *(по правилам Мастерской Steam для Dirt Town файлы `.dll` размещаются на GitHub Releases, а не в Workshop).*
-- **Способ 1 — Единый установщик в 1 клик (рекомендуется):**
-  1. Скачайте текстовый скрипт **[`DirtTownModInstaller.bat`](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** (`v2.2.0+`) и запустите его.
-  2. Выберите **`Ускоритель загрузки (Fast Load)`** — установщик проверит ветку `staging5`, сделает бэкап сейвов, сверит `SHA256SUMS.txt` и установит/обновит `WinPixEventRuntime.dll`.
-- **Способ 2 — Вручную:**
-  1. Переключите **Dirt Town** на ветку **`staging5`** в Steam.
-  2. Скачайте `DirtTownFastLoad-v1.0.2-win64.zip` из **[GitHub Releases](https://github.com/druidqwerty/DirtTownFastLoad/releases/latest)**.
-  3. Скопируйте **`WinPixEventRuntime.dll`** в папку с игрой рядом с **`dirttown.exe`** (например, `...\Steam\steamapps\common\Dirt Town\`).
-  4. Запустите игру — при первом запуске рядом с `dirttown.exe` появятся `fast_load_config.toml` и лог `dirttown_fast_load.log`.
-- **Удаление:** удалите через `DirtTownModInstaller.bat` или уберите `WinPixEventRuntime.dll` (и при желании `fast_load_config.toml`, `fast_load_data_stamp.cache` и `dirttown_fast_load.log`).
+### Как выбрать режим превью
 
-### Безопасность, кооп и прозрачность
-- **Save-Guard:** мод не правит сохранения и сетевой протокол. Офлайн-сборка `v1.0.2` прошла все 7 групп тестов и 17/17 AOB-сигнатур (включая симуляцию `dxgi.dll` `0xE9` JMP) на реальном `dirttown.exe` (`staging5`, `31951640 B`). Живой запуск, кооператив и замеры скорости на `staging5` не выполнялись. После обновления перезапустите игру. Кэш запуска сверяет метаданные и края пака, а не каждый байт. Для диагностики задайте `enable_data_stamp_cache = false`.
-- **Отдельная DLL:** `WinPixEventRuntime.dll` предоставляет три метки PIX и не заменяет `VERSION.dll`, `WINMM.dll` или `dxgi.dll`. Не перезаписывайте одноимённую DLL другого мода.
-- **Минимальные зависимости и открытая сборка:** статический CRT (`/MT`), импорт строго только **`KERNEL32.dll`** (проверяется в CI), ноль обфускации, ноль сетевого кода. Исходники точки входа: [`src/winpix_exports.cpp`](src/winpix_exports.cpp), [`src/winpix.def`](src/winpix.def), [`src/dllmain.cpp`](src/dllmain.cpp). Каждый релиз публично собирается в GitHub Actions с `SHA256SUMS.txt` и криптографической аттестацией **SLSA Build Provenance** (`actions/attest-build-provenance@v2`). Неподписанные DLL иногда вызывают срабатывания эвристик антивирусов — подлинность бинарника проверяется через `gh attestation verify` или прямой сборкой из исходников. Проверить SHA-256 релиза: [VirusTotal](https://www.virustotal.com/gui/home/search). Лицензия MinHook в архиве: `MinHook.LICENSE.txt`.
+Укажите **одно** значение `mod_pictures_mode` в кавычках. Для повторного использования картинок и подсчёта очереди оставьте `enable_pic_per_item_cache = true`.
 
-### Сборка из исходников
-Требуется Windows x64, Visual Studio 2022+ (MSVC C++17), CMake 3.20+ и Ninja:
-```pwsh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
+| Значение | Что произойдёт |
+| --- | --- |
+| `"fast"` | По умолчанию. Готовые картинки используются повторно, недостающие создаются с вашими настройками. Обычно это 1280×720 и 25 тиков стабилизации. |
+| `"adaptive"` | Если после проверки осталось от 12 новых картинок, на эту партию — не более 960×540 и 20 тиков. Более низкие лимиты сохраняются. Картинки могут стать чуть мягче, техника — не до конца осесть. |
+| `"reuse"` | Только готовые картинки, **без нового рендера**. Вместо новых и изменившихся машин могут появиться заглушки. Чтобы заполнить пропуски, верните `"fast"` или `"adaptive"`. |
+| `"skip"` | Пропустить и проверку, и создание превью. |
+| `"vanilla"` | Картинками занимается сама игра. Остальные ускорения продолжают работать. |
 
-### Мои моды для Dirt Town
-- **[Dirt Town Mod Installer](https://github.com/druidqwerty/DirtTownModInstaller/releases/latest)** — текстовый `.bat`-установщик и ремонт запуска для моих модов Dirt Town.
-- **[Dirt Town: Mod Economy](https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526)** — экономика для модовой техники, панель настроек, продажа, тест-драйв и кооп-синхронизация.
-- **[Dirt Town: Character Skins Pack](https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969)** — 40 процедурных 3D-образов, адаптивный HiDPI Гардероб `F8` и кооп-синхронизация скинов.
-- **[Dirt Town Radio](https://steamcommunity.com/sharedfiles/filedetails/?id=3862616563)** — синхронизированное радио Яндекс Музыки в кабине для соло и коопа.
-- **[Mercedes-Benz G 350 d | Пак Station Wagon 4.5](https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240)** — внедорожники и спецверсии W464 G 350 d.
+Смена настройки не пересоздаёт готовые картинки. Итоговый размер — 640×360, съёмка для публикации в Мастерской вне этого прохода остаётся в исходном разрешении. Если отключить попредметный кэш, `adaptive` использует фиксированные настройки, а `reuse` действует как `skip`.
 
-Copyright (c) 2026 druidqwerty. Лицензия MIT.
+### Другие настройки и диагностика
+
+- `picture_render_width = 1280` (640–2560 с округлением до 32), `picture_settle_ticks = 25` (10–120), `skip_picture_avatar = true` (пропустить невидимого персонажа только при съёмке).
+- `enable_pack_mmap = true`, `enable_asset_cache = true`, `enable_image_cache = true`. Лимиты кэшей в МБ: `asset_cache_mb = 192`, `image_cache_mb = 128` (каждый от 16 до 1024). Пока идёт чтение, вытесненный буфер может кратковременно оставаться в памяти. Сохранения, файлы модов и виртуальные скины не считаются неизменяемыми ресурсами.
+- `enable_data_stamp_cache = true` сохраняет **результат самой игры**. При `full_stamp_validation = false` проверяются метаданные, заголовки EXE, начало и конец `data.pack`, а также список скинов. Значение `true` включает более медленную проверку всего содержимого EXE, архива и отслеживаемых `dxgi.dll`, `VERSION.dll`, `character_skins/skins.toml`, если они есть. При смене режима игра пересчитает результат. Это проверка изменений, не защита от подделки. После обновлений перезапускайте игру. Если есть проблемы со входом в кооп, для диагностики отключите кэш `data_stamp`.
+- `enable_skip_gpu_diagnostics = true` пропускает лишние диагностические чтения с видеокарты, но оставляет ручной дамп пробы грунта. `verbose_log = true` включает подробный журнал. В `Previews` отдельно показаны очередь, попытки съёмки и успехи, в `Preview I/O` — повторные чтения и попадания в кэш. `enabled = false` отключает мод после перезапуска.
+
+### Save-Guard, совместимость и проверка
+
+Мод можно ставить и убирать на существующем сохранении. Он записывает свои настройки, журнал и кэши, не меняет сейвы, игровые правила и сетевые пакеты. Для удаления закройте игру и уберите DLL Fast Load. По желанию удалите его настройки, `fast_load_data_stamp.cache`, журнал и `mod-pictures/fast_load_pic_index.toml`. **Не удаляйте профиль или всю папку картинок.**
+
+Запуск проверен в отдельных копиях `staging5` с одним Fast Load и вместе с Mod Economy, DLL Radio и Character Skins. Офлайн проверены 17/17 сигнатур на игровом EXE и все пять режимов с имитацией вызовов движка. Кооп на двух ПК не проверялся. Другие сборки игры не поддерживаются.
+
+Неподписанная DLL может вызвать эвристическое предупреждение антивируса. Открыты [точка входа](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/src/dllmain.cpp), [три экспорта PIX](https://github.com/druidqwerty/DirtTownFastLoad/blob/v1.1.0/src/winpix_exports.cpp) и [сборка GitHub Actions](https://github.com/druidqwerty/DirtTownFastLoad/actions). Нет обфускации или сетевого клиента. Статический импорт — только `KERNEL32.dll`. Сверьте SHA-256 с релизом и при необходимости найдите его на [VirusTotal](https://www.virustotal.com/gui/home/search). Команды проверки происхождения и сборки приведены выше.
+
+Код создан с помощью ИИ (DeepSeek Harness / GPT-6.3 Astra). В архиве есть лицензии MinHook и [xxHash 0.8.4](https://github.com/Cyan4973/xxHash/releases/tag/v0.8.4).
+
+**Мои другие моды для Dirt Town:** [Mod Economy](https://github.com/druidqwerty/DirtTownModEconomy) · [Character Skins](https://github.com/druidqwerty/DirtTownCharacterSkins) · [Radio (предварительная версия)](https://github.com/druidqwerty/DirtTownRadio) · [G 350 d](https://github.com/druidqwerty/DirtTownG350d)
+
+© 2026 druidqwerty. Лицензия MIT.

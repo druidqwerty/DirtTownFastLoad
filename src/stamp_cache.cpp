@@ -1,6 +1,7 @@
 #include "stamp_cache.h"
 
 #include "pic_cache.h"
+#include "content_digest.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -38,11 +39,18 @@ std::wstring JoinPathW(const std::wstring& base, const wchar_t* rel) {
     return out;
 }
 
-bool StatRegularFile(const std::wstring& path, uint64_t& outSize, uint64_t& outMtime) noexcept {
+bool StatRegularFile(const std::wstring& path, uint64_t& outSize, uint64_t& outMtime,
+                     bool* present = nullptr) noexcept {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        const DWORD error = GetLastError();
+        if (present && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) {
+            *present = false;
+            return true;
+        }
         return false;
     }
+    if (present) *present = true;
     if ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         return false;
     }
@@ -88,36 +96,22 @@ bool WriteAllBytes(HANDLE hFile, const void* src, size_t len) noexcept {
 }
 
 void TryReadPeHeaderInfo(
-    const std::wstring& exePath,
+    HANDLE hFile,
     uint32_t& outTimestamp,
     uint32_t& outChecksum) noexcept {
     outTimestamp = 0;
     outChecksum = 0;
 
-    HANDLE hFile = CreateFileW(
-        exePath.c_str(),
-        GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (hFile == INVALID_HANDLE_VALUE) {
-        return;
-    }
-
     IMAGE_DOS_HEADER dos{};
     if (!ReadExactBytes(hFile, &dos, sizeof(dos)) ||
         dos.e_magic != IMAGE_DOS_SIGNATURE ||
         dos.e_lfanew < 0) {
-        CloseHandle(hFile);
         return;
     }
 
     LARGE_INTEGER seekPos{};
     seekPos.QuadPart = static_cast<LONGLONG>(dos.e_lfanew);
     if (!SetFilePointerEx(hFile, seekPos, nullptr, FILE_BEGIN)) {
-        CloseHandle(hFile);
         return;
     }
 
@@ -126,7 +120,6 @@ void TryReadPeHeaderInfo(
     if (!ReadExactBytes(hFile, &peSig, sizeof(peSig)) ||
         peSig != IMAGE_NT_SIGNATURE ||
         !ReadExactBytes(hFile, &fileHdr, sizeof(fileHdr))) {
-        CloseHandle(hFile);
         return;
     }
 
@@ -153,8 +146,6 @@ void TryReadPeHeaderInfo(
             }
         }
     }
-
-    CloseHandle(hFile);
 }
 
 bool HashPackEdges(const std::wstring& packPath, uint64_t packSize, uint64_t& outHash) {
@@ -208,11 +199,13 @@ bool HashPackEdges(const std::wstring& packPath, uint64_t packSize, uint64_t& ou
     return true;
 }
 
-bool HashEntireFile(const std::wstring& filePath, uint64_t& outHash) {
+bool HashEntireFile(const std::wstring& filePath, uint64_t size, uint64_t mtime, uint64_t& outHash,
+                    bool legacyFnv = false) {
+    std::vector<uint8_t> buf(size < 65536 ? static_cast<size_t>(size) : 256u * 1024u);
     HANDLE hFile = CreateFileW(
         filePath.c_str(),
         GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
@@ -221,22 +214,30 @@ bool HashEntireFile(const std::wstring& filePath, uint64_t& outHash) {
         return false;
     }
 
+    // Check the opened file against the earlier stat; deny writes while streaming.
+    LARGE_INTEGER actualSize{};
+    FILETIME actualTime{};
+    if (!GetFileSizeEx(hFile, &actualSize) || static_cast<uint64_t>(actualSize.QuadPart) != size ||
+        !GetFileTime(hFile, nullptr, nullptr, &actualTime) ||
+        ((static_cast<uint64_t>(actualTime.dwHighDateTime) << 32) | actualTime.dwLowDateTime) != mtime) {
+        CloseHandle(hFile);
+        return false;
+    }
+    ContentDigest digest;
     uint64_t hash = 14695981039346656037ull;
-    std::vector<uint8_t> buf(65536u);
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) {
+    while (size > 0) {
+        const size_t chunk = size > buf.size() ? buf.size() : static_cast<size_t>(size);
+        if (!ReadExactBytes(hFile, buf.data(), chunk)) {
             CloseHandle(hFile);
             return false;
         }
-        if (got == 0) {
-            break;
-        }
-        hash = ComputeFnv1a64(buf.data(), static_cast<size_t>(got), hash);
+        if (legacyFnv) hash = ComputeFnv1a64(buf.data(), chunk, hash);
+        else digest.Update(buf.data(), chunk);
+        size -= chunk;
     }
 
     CloseHandle(hFile);
-    outHash = hash;
+    outHash = legacyFnv ? hash : digest.Finish();
     return true;
 }
 
@@ -336,7 +337,18 @@ std::string SerializeStampBody(const StampFingerprint& fp, uint64_t stamp) {
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf)) {
         return {};
     }
-    return std::string(buf, static_cast<size_t>(n));
+    std::string body(buf, static_cast<size_t>(n));
+    if (fp.format_version == 2) {
+        const int extra = std::snprintf(buf, sizeof(buf),
+            "exe_hash=%llx\npack_hash=%llx\ndxgi_hash=%llx\nversion_dll_hash=%llx\n",
+            static_cast<unsigned long long>(fp.exe_hash), static_cast<unsigned long long>(fp.pack_hash),
+            static_cast<unsigned long long>(fp.dxgi_hash), static_cast<unsigned long long>(fp.version_dll_hash));
+        if (extra <= 0 || static_cast<size_t>(extra) >= sizeof(buf)) return {};
+        body.append(buf, static_cast<size_t>(extra));
+    } else if (fp.format_version != 1) {
+        return {};
+    }
+    return body;
 }
 
 } // namespace
@@ -359,11 +371,16 @@ bool StampFingerprint::operator==(const StampFingerprint& o) const noexcept {
            skins_toml_hash == o.skins_toml_hash &&
            version_dll_present == o.version_dll_present &&
            version_dll_size == o.version_dll_size &&
-           version_dll_mtime == o.version_dll_mtime;
+           version_dll_mtime == o.version_dll_mtime &&
+           exe_hash == o.exe_hash && pack_hash == o.pack_hash &&
+           dxgi_hash == o.dxgi_hash && version_dll_hash == o.version_dll_hash;
 }
 
-bool ComputeStampFingerprint(const std::wstring& gameDir, StampFingerprint& out) {
-    out = StampFingerprint{};
+bool ComputeStampFingerprint(const std::wstring& gameDir, StampFingerprint& result, bool full) {
+    result = StampFingerprint{};
+    result.format_version = 0; // Never allow a partially computed fingerprint to hit.
+    StampFingerprint out{};
+    if (full) out.format_version = 2;
     if (gameDir.empty()) {
         return false;
     }
@@ -372,34 +389,37 @@ bool ComputeStampFingerprint(const std::wstring& gameDir, StampFingerprint& out)
     if (!StatRegularFile(exePath, out.exe_size, out.exe_mtime)) {
         return false;
     }
-    TryReadPeHeaderInfo(exePath, out.exe_timestamp, out.exe_checksum);
+    HANDLE exe = CreateFileW(exePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (exe == INVALID_HANDLE_VALUE) return false;
+    TryReadPeHeaderInfo(exe, out.exe_timestamp, out.exe_checksum);
+    CloseHandle(exe);
 
     const std::wstring packPath = JoinPathW(gameDir, L"data.pack");
     if (!StatRegularFile(packPath, out.pack_size, out.pack_mtime) || out.pack_size < 4) {
         return false;
     }
-    if (!HashPackEdges(packPath, out.pack_size, out.pack_edge_hash)) {
+    if (full) {
+        if (!HashEntireFile(exePath, out.exe_size, out.exe_mtime, out.exe_hash) ||
+            !HashEntireFile(packPath, out.pack_size, out.pack_mtime, out.pack_hash)) return false;
+    } else if (!HashPackEdges(packPath, out.pack_size, out.pack_edge_hash)) {
         return false;
     }
 
-    const std::wstring dxgiPath = JoinPathW(gameDir, L"dxgi.dll");
-    if (StatRegularFile(dxgiPath, out.dxgi_size, out.dxgi_mtime)) {
-        out.dxgi_present = true;
-    }
+    const auto optionalFile = [&](const wchar_t* name, bool& present, uint64_t& size,
+                                  uint64_t& mtime, uint64_t* hash) {
+        const std::wstring path = JoinPathW(gameDir, name);
+        return StatRegularFile(path, size, mtime, &present) &&
+               (!present || !hash || HashEntireFile(path, size, mtime, *hash, !full));
+    };
+    if (!optionalFile(L"dxgi.dll", out.dxgi_present, out.dxgi_size, out.dxgi_mtime,
+                      full ? &out.dxgi_hash : nullptr) ||
+        !optionalFile(L"character_skins\\skins.toml", out.skins_toml_present, out.skins_toml_size,
+                      out.skins_toml_mtime, &out.skins_toml_hash) ||
+        !optionalFile(L"VERSION.dll", out.version_dll_present, out.version_dll_size,
+                      out.version_dll_mtime, full ? &out.version_dll_hash : nullptr)) return false;
 
-    const std::wstring skinsPath = JoinPathW(gameDir, L"character_skins\\skins.toml");
-    if (StatRegularFile(skinsPath, out.skins_toml_size, out.skins_toml_mtime)) {
-        out.skins_toml_present = true;
-        if (!HashEntireFile(skinsPath, out.skins_toml_hash)) {
-            return false;
-        }
-    }
-
-    const std::wstring versionPath = JoinPathW(gameDir, L"VERSION.dll");
-    if (StatRegularFile(versionPath, out.version_dll_size, out.version_dll_mtime)) {
-        out.version_dll_present = true;
-    }
-
+    result = out;
     return true;
 }
 
@@ -531,11 +551,19 @@ bool LoadCachedDataStamp(
         } else if (key == "version_dll_mtime") {
             if (!ParseHexU64(val, parsed.version_dll_mtime)) return false;
             fieldMask |= (1u << 17);
+        } else if (key == "exe_hash") {
+            if (!ParseHexU64(val, parsed.exe_hash)) return false;
+        } else if (key == "pack_hash") {
+            if (!ParseHexU64(val, parsed.pack_hash)) return false;
+        } else if (key == "dxgi_hash") {
+            if (!ParseHexU64(val, parsed.dxgi_hash)) return false;
+        } else if (key == "version_dll_hash") {
+            if (!ParseHexU64(val, parsed.version_dll_hash)) return false;
         } else if (key == "stamp") {
             if (!ParseHexU64(val, parsedStamp)) return false;
             hasStamp = true;
         } else if (key == "record_hash") {
-            if (!ParseHexU64(val, parsedRecordHash)) return false;
+            if (val.size() != 16 || !ParseHexU64(val, parsedRecordHash)) return false;
             hasRecordHash = true;
             recordHashLineStart = lineStart;
         }
@@ -552,7 +580,10 @@ bool LoadCachedDataStamp(
         return false;
     }
 
-    if (parsed != expected) {
+    // Only accept exactly what our v1/v2 writers emit, including zero-valued hashes.
+    // This also rejects duplicate keys and trailing bytes outside the checked body.
+    if (parsed != expected || content.size() - recordHashLineStart != sizeof("record_hash=0000000000000000\n") - 1 ||
+        content.back() != '\n' || content.compare(0, recordHashLineStart, SerializeStampBody(expected, parsedStamp)) != 0) {
         return false;
     }
 

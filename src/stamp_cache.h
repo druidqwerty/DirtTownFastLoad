@@ -30,11 +30,17 @@ struct StampFingerprint {
     uint64_t version_dll_size = 0;
     uint64_t version_dll_mtime = 0;
 
+    // Version 2 only. The pack is streamed once instead of sampling its edges.
+    uint64_t exe_hash = 0;
+    uint64_t pack_hash = 0;
+    uint64_t dxgi_hash = 0;
+    uint64_t version_dll_hash = 0;
+
     bool operator==(const StampFingerprint& o) const noexcept;
     bool operator!=(const StampFingerprint& o) const noexcept { return !(*this == o); }
 };
 
-bool ComputeStampFingerprint(const std::wstring& gameDir, StampFingerprint& out);
+bool ComputeStampFingerprint(const std::wstring& gameDir, StampFingerprint& out, bool full = false);
 
 bool LoadCachedDataStamp(
     const std::wstring& cachePath,

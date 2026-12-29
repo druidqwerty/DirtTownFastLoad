@@ -5,6 +5,7 @@
 #include "lru_cache.h"
 #include "pack_mmap.h"
 #include "pic_cache.h"
+#include "preview_fixture.h"
 #include "stamp_cache.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -568,7 +569,14 @@ bool Test3_PackMmapAndXorParity() {
     }
     EXPECT_TRUE(mmap.MatchesPath(packU8), "MatchesPath exact");
     EXPECT_TRUE(mmap.MatchesPath(mixedPath), "MatchesPath mixed case & forward slash");
-    EXPECT_TRUE(mmap.MatchesPath("data.pack"), "MatchesPath relative data.pack");
+    wchar_t originalDir[2048]{};
+    const DWORD dirSize = GetCurrentDirectoryW(ARRAYSIZE(originalDir), originalDir);
+    EXPECT_TRUE(dirSize > 0 && dirSize < ARRAYSIZE(originalDir), "remember test CWD");
+    EXPECT_TRUE(!mmap.MatchesPath("data.pack"), "reject data.pack from a different directory");
+    EXPECT_TRUE(SetCurrentDirectoryW(tmp.path.c_str()), "switch test CWD");
+    const bool sameDir = mmap.MatchesPath("./DATA.pack") && mmap.MatchesPath("data.pack");
+    EXPECT_TRUE(SetCurrentDirectoryW(originalDir), "restore test CWD");
+    EXPECT_TRUE(sameDir && !mmap.MatchesPath("data.pack"), "only allow relative fallback in the right CWD");
     EXPECT_TRUE(!mmap.MatchesPath("other.pack"), "MatchesPath must reject other.pack");
 
     // Valid reads across varying alignments
@@ -918,12 +926,16 @@ bool Test6_PicCacheAndTomlTransforms() {
     EXPECT_TRUE(!dtfl::IsValidJpegFile(oldJpgPath), "missing JPEG end marker");
     fakeJpeg[2046] = 0xFF;
     fakeJpeg[2047] = 0xD9;
-    EXPECT_TRUE(WriteWholeFile(oldJpgPath, fakeJpeg.data(), fakeJpeg.size()), "Write valid dummy JPEG");
-    EXPECT_TRUE(dtfl::IsValidJpegFile(oldJpgPath), "IsValidJpegFile valid");
+    EXPECT_TRUE(WriteWholeFile(oldJpgPath, fakeJpeg.data(), fakeJpeg.size()), "Write marker-only file");
+    EXPECT_TRUE(!dtfl::IsValidJpegFile(oldJpgPath), "Reject junk between JPEG markers");
+    const auto jpeg = MakePreviewJpeg();
+    uint64_t jpegHash = 0;
+    EXPECT_TRUE(WriteWholeFile(oldJpgPath, jpeg.data(), jpeg.size()), "Write baseline JPEG");
+    EXPECT_TRUE(dtfl::IsValidJpegFile(oldJpgPath, &jpegHash), "IsValidJpegFile valid");
 
     const std::wstring idxPath = picsDir + L"\\fast_load_pic_index.toml";
     dtfl::PicIndex idx;
-    idx.Upsert("crane", hash0, oldFilename);
+    idx.Upsert("crane", hash0, oldFilename, jpegHash);
     EXPECT_TRUE(idx.SaveAtomic(idxPath), "PicIndex::SaveAtomic");
 
     dtfl::PicIndex reloaded;
@@ -936,7 +948,7 @@ bool Test6_PicCacheAndTomlTransforms() {
     item.mod_hash = newModHash;
     item.item_id = "crane";
 
-    std::unordered_map<std::string, uint64_t> computedHashes;
+    dtfl::PicturePlan computedHashes;
     const dtfl::PicPrepassResult pre = dtfl::PrepassModPictures(
         picsDir, { item }, reloaded, &computedHashes
     );
@@ -971,7 +983,7 @@ bool Test6_PicCacheAndTomlTransforms() {
     auto publish = [&](uint64_t revision) {
         dtfl::PicIndex snapshot;
         for (uint64_t i = 0; i < 16; ++i) {
-            snapshot.Upsert("crane", i, dtfl::FormatModPictureFilename("crane", revision + i));
+            snapshot.Upsert("crane", i, dtfl::FormatModPictureFilename("crane", revision + i), jpegHash);
         }
         for (int i = 0; i < 4; ++i) {
             if (snapshot.SaveAtomic(idxPath)) ++successes;
@@ -995,12 +1007,12 @@ bool Test6_PicCacheAndTomlTransforms() {
         "PicIndex::HasFilename remains true after warm pass"
     );
 
-    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, "../other.jpg"), "only canonical picture names");
-    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, dtfl::FormatModPictureFilename("other", 1)), "reject wrong item");
+    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, "../other.jpg", jpegHash), "only canonical picture names");
+    EXPECT_TRUE(!reloadedWarm.Upsert("crane", hash0, dtfl::FormatModPictureFilename("other", 1), jpegHash), "reject wrong item");
     item.mod_hash++;
     const auto busy = picsDir + L"\\" + dtfl::Utf8ToWide(dtfl::FormatModPictureFilename("crane", item.mod_hash));
     EXPECT_TRUE(WriteTextFile(busy, "busy"), "stage incomplete game write");
-    computedHashes["stale"] = 1;
+    computedHashes["stale"] = {};
     const auto conflict = dtfl::PrepassModPictures(picsDir, {item}, reloadedWarm, &computedHashes);
     EXPECT_EQ_U64(conflict.linked_from_cache, 0, "do not overwrite incomplete target");
     EXPECT_TRUE(computedHashes.count("stale") == 0, "fresh prepass snapshot");
@@ -1035,6 +1047,23 @@ bool Test7_ConfigRoundtripAndClamping() {
     EXPECT_TRUE(roundtrip.enable_image_cache == def.enable_image_cache, "enable_image_cache roundtrip");
     EXPECT_EQ_U64(roundtrip.image_cache_mb, def.image_cache_mb, "image_cache_mb roundtrip");
     EXPECT_TRUE(roundtrip.enable_data_stamp_cache == def.enable_data_stamp_cache, "enable_data_stamp_cache roundtrip");
+    EXPECT_TRUE(!def.full_stamp_validation && !roundtrip.full_stamp_validation, "legacy-compatible quick check");
+    const auto adaptive = dtfl::ParseConfigToml("mod_pictures_mode = 'ADAPTIVE'\nfull_stamp_validation = true\n");
+    EXPECT_TRUE(adaptive.full_stamp_validation && adaptive.mod_pictures_mode == dtfl::ModPicturesMode::Adaptive,
+                "full validation and adaptive mode");
+    EXPECT_TRUE(dtfl::SelectPictureSettings(adaptive, 11).width == 1280 &&
+                dtfl::SelectPictureSettings(adaptive, 11).ticks == 25, "small batches retain defaults");
+    EXPECT_TRUE(dtfl::SelectPictureSettings(adaptive, 12).width == 960 &&
+                dtfl::SelectPictureSettings(adaptive, 12).ticks == 20, "adaptive threshold");
+    const auto custom = dtfl::ParseConfigToml(
+        "mod_pictures_mode='adaptive'\npicture_render_width=640\npicture_settle_ticks=10\n");
+    EXPECT_TRUE(dtfl::SelectPictureSettings(custom, 500).width == 640 &&
+                dtfl::SelectPictureSettings(custom, 500).ticks == 10, "never raise user limits");
+    EXPECT_TRUE(dtfl::SelectPictureSettings(def, 500).width == 1280 &&
+                dtfl::SelectPictureSettings(def, 500).ticks == 25, "fast remains fixed");
+    const auto reuse = dtfl::ParseConfigToml("mod_pictures_mode = \"reuse\" # cache only\n");
+    EXPECT_TRUE(reuse.mod_pictures_mode == dtfl::ModPicturesMode::Reuse &&
+                !dtfl::RendersFastPictures(reuse.mod_pictures_mode), "reuse will not render");
     EXPECT_TRUE(roundtrip.enable_skip_gpu_diagnostics == def.enable_skip_gpu_diagnostics, "enable_skip_gpu_diagnostics roundtrip");
     EXPECT_TRUE(roundtrip.mod_pictures_mode == def.mod_pictures_mode, "mod_pictures_mode roundtrip");
     EXPECT_TRUE(roundtrip.enable_pic_per_item_cache == def.enable_pic_per_item_cache, "enable_pic_per_item_cache roundtrip");
